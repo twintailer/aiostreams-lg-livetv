@@ -4,18 +4,18 @@
       "id": "io.github.viren070.aiostreams",
       "title": "AIOStreams (schnelles Live-TV)",
       "iconUri": "https://raw.githubusercontent.com/Viren070/AIOStreams/main/packages/webos/app/largeIcon.png",
-      "shortDescription": "Inoffizielle AIOStreams-Version: Live-Sender starten in etwa 2,5 statt 15 Sekunden.",
+      "shortDescription": "Schnelleres Live-TV auf LG mit weniger Rückstand bei passenden HLS-Sendern.",
       "manifest": {
         "id": "io.github.viren070.aiostreams",
-        "version": "0.18.2",
+        "version": "0.18.3",
         "type": "native",
         "title": "AIOStreams (schnelles Live-TV)",
         "iconUri": "https://raw.githubusercontent.com/Viren070/AIOStreams/main/packages/webos/app/largeIcon.png",
         "sourceUrl": "https://github.com/twintailer/aiostreams-lg-livetv",
         "rootRequired": false,
-        "ipkUrl": "https://github.com/twintailer/aiostreams-lg-livetv/releases/download/v0.18.2/aiostreams-lg-livetv.ipk",
+        "ipkUrl": "https://github.com/twintailer/aiostreams-lg-livetv/releases/download/v0.18.3/aiostreams-lg-livetv.ipk",
         "ipkHash": {
-          "sha256": "04f3a5844d574e3f3cbcc2c542e83d1cf5fa54e90bc9e439aeadcee1a3660610"
+          "sha256": "d65530c0ed0f64acbea9b42b53d1b5351acf9b0c79b5c1373be245eefd0caad2"
         }
       }
     }
