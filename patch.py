@@ -122,7 +122,7 @@ r("""    async function load(message) {
 r("""      if (header) option.transmission = { httpHeader: header };
 ""","""      if (header) option.transmission = { httpHeader: header };
       if (
-        !local && probe.short !== false && message.live &&
+        !local && !message.plain && probe.short !== false && message.live &&
         (message.tries ?? 0) < QUICK_TRIES &&
         !paused &&
         isHls(url) &&
@@ -192,7 +192,11 @@ r("""      reloading = false;
       clearInterval(reporter);
       if (media)""")
 r("""        if (restarting) restarted();
-      } else if""","""        if (rolling) clearTimeout(rolling.watch);
+      } else if""","""        if (rolling) {
+          lastLiveOrigin = rolling.origin;
+          if (slowOrigin === rolling.origin) slowOrigin = null;
+          clearTimeout(rolling.watch);
+        }
         if (restarting) {
           if (source.live)
             log(`live: playing after ${Math.round(performance.now() - openedAt)} ms`);

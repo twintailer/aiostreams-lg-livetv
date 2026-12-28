@@ -1,15 +1,102 @@
+diff --git a/crates/browser/src/display.rs b/crates/browser/src/display.rs
+index 5554f3a..8170fab 100644
+--- a/crates/browser/src/display.rs
++++ b/crates/browser/src/display.rs
+@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
+ const LOOK: Duration = Duration::from_millis(4);
+
+ enum Order {
++    Stop,
+     Attach(Window, Sender<Result<(), String>>),
+     /// Answered once the window is no longer drawn on.
+     Detach(Sender<()>),
+@@ -154,6 +155,9 @@ impl Display {
+
+ impl Drop for Display {
+     fn drop(&mut self) {
++        // Scrolls keeps a sender alive through Shown.page. Waiting for all
++        // senders to disappear would deadlock join and delay SDL shutdown.
++        self.order(Order::Stop);
+         self.to = None;
+         let _ = self.thread.take().map(JoinHandle::join);
+     }
+@@ -195,15 +199,17 @@ impl Shown {
+                 section(c"idle", || from.recv_timeout(rest))
+             };
+             match order {
++                Ok(Order::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                 Ok(order) => self.take(order),
+-                Err(RecvTimeoutError::Disconnected) => break,
+                 Err(RecvTimeoutError::Timeout) => {}
+             }
+             if self.is_attached {
+                 self.draw();
+             }
+         }
+-        self.screen.detach();
++        if self.is_attached {
++            self.screen.detach();
++        }
+     }
+
+     /// How long there is nothing to do but take orders.
+@@ -228,6 +234,7 @@ impl Shown {
+
+     fn take(&mut self, order: Order) {
+         match order {
++            Order::Stop => unreachable!("handled in the receive loop"),
+             Order::Attach(window, done) => {
+                 let attached = self.attach(window);
+                 self.is_attached = attached.is_ok();
 diff --git a/crates/webos/src/loopback.rs b/crates/webos/src/loopback.rs
-index f0853cb..af11f7f 100644
+index f0853cb..06767ec 100644
 --- a/crates/webos/src/loopback.rs
 +++ b/crates/webos/src/loopback.rs
-@@ -1,5 +1,5 @@
+@@ -1,7 +1,7 @@
  use data_url::DataUrl;
 -use std::io::{BufRead, BufReader, Write};
 +use std::io::{BufRead, BufReader, Read, Write};
  use std::net::{Ipv4Addr, TcpListener, TcpStream};
- use std::sync::{Arc, Mutex};
+-use std::sync::{Arc, Mutex};
++use std::sync::{Arc, Condvar, Mutex};
 
-@@ -41,6 +41,33 @@ impl Loopback {
+ const HLS: &str = "application/vnd.apple.mpegurl";
+
+@@ -12,10 +12,23 @@ struct Served {
+     body: Vec<u8>,
+ }
+
++#[derive(Default)]
++struct Slot {
++    current: Mutex<Served>,
++    ready: Condvar,
++}
++
++impl Slot {
++    fn replace(&self, list: Served) {
++        *self.current.lock().unwrap() = list;
++        self.ready.notify_all();
++    }
++}
++
+ /// The TV's player opens only what it can fetch, so a `data:` address is served on 127.0.0.1, the last alone.
+ pub struct Loopback {
+     port: u16,
+-    served: Arc<Mutex<Served>>,
++    served: Arc<Slot>,
+     count: u32,
+ }
+
+@@ -23,7 +36,7 @@ impl Loopback {
+     pub fn open() -> std::io::Result<Self> {
+         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+         let port = listener.local_addr()?.port();
+-        let served = Arc::new(Mutex::new(Served::default()));
++        let served = Arc::new(Slot::default());
+         let serving = served.clone();
+         std::thread::Builder::new()
+             .name("loopback".into())
+@@ -41,6 +54,34 @@ impl Loopback {
          })
      }
 
@@ -19,16 +106,16 @@ index f0853cb..af11f7f 100644
 +        std::fs::File::open("/dev/urandom")?.read_exact(&mut token)?;
 +        let path = format!("/live-{:032x}.m3u8", u128::from_le_bytes(token));
 +        let address = format!("http://127.0.0.1:{}{path}", self.port);
-+        *self.served.lock().unwrap() = Served {
++        self.served.replace(Served {
 +            path,
 +            kind: HLS.into(),
 +            body: body.as_bytes().to_vec(),
-+        };
++        });
 +        Ok(address)
 +    }
 +
 +    pub fn refresh(&self, url: &str, body: &str) {
-+        let mut served = self.served.lock().unwrap();
++        let mut served = self.served.current.lock().unwrap();
 +        if served.path.starts_with("/live-")
 +            && url == format!("http://127.0.0.1:{}{}", self.port, served.path)
 +        {
@@ -37,17 +124,26 @@ index f0853cb..af11f7f 100644
 +            } else {
 +                served.body = body.as_bytes().to_vec();
 +            }
++            self.served.ready.notify_all();
 +        }
 +    }
 +
      pub fn playable(&mut self, url: &str) -> String {
          let Ok(data) = DataUrl::process(url) else {
              return url.into();
-@@ -61,7 +88,10 @@ impl Loopback {
+@@ -55,13 +96,16 @@ impl Loopback {
+         let extension = if kind == HLS { ".m3u8" } else { "" };
+         let path = format!("/{}{extension}", self.count);
+         let address = format!("http://127.0.0.1:{}{path}", self.port);
+-        *self.served.lock().unwrap() = Served { path, kind, body };
++        self.served.replace(Served { path, kind, body });
+         address
+     }
  }
 
- fn answer(client: TcpStream, served: &Mutex<Served>) -> std::io::Result<()> {
+-fn answer(client: TcpStream, served: &Mutex<Served>) -> std::io::Result<()> {
 -    let mut reader = BufReader::new(&client);
++fn answer(client: TcpStream, slot: &Slot) -> std::io::Result<()> {
 +    let timeout = Some(std::time::Duration::from_secs(2));
 +    client.set_read_timeout(timeout)?;
 +    client.set_write_timeout(timeout)?;
@@ -55,7 +151,24 @@ index f0853cb..af11f7f 100644
      let mut asked = String::new();
      reader.read_line(&mut asked)?;
      // Closing with some of the request unread resets the connection, answer and all.
-@@ -81,14 +111,16 @@ fn answer(client: TcpStream, served: &Mutex<Served>) -> std::io::Result<()> {
+@@ -74,21 +118,31 @@ fn answer(client: TcpStream, served: &Mutex<Served>) -> std::io::Result<()> {
+         words.next().unwrap_or_default(),
+         words.next().unwrap_or_default(),
+     );
+-    let served = served.lock().unwrap();
++    // The media service may open its window while the first playlist is in
++    // flight. Wait on the HTTP thread only. Refresh, cancel and replacement
++    // all wake this reader. Never answer an old request with a new channel.
++    let (served, _) = slot.ready.wait_timeout_while(
++        slot.current.lock().unwrap(),
++        std::time::Duration::from_secs(2),
++        |s| path == s.path && path.starts_with("/live-") && s.body.is_empty(),
++    ).unwrap();
+     let mut client = &client;
+-    if path != served.path || served.path.is_empty() {
++    if path != served.path || served.path.is_empty() || served.body.is_empty() {
++        drop(served);
+         return client.write_all(
              b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
          );
      }
@@ -75,7 +188,7 @@ index f0853cb..af11f7f 100644
      Ok(())
  }
 diff --git a/crates/webos/src/main.rs b/crates/webos/src/main.rs
-index 7856a50..cf38e46 100644
+index 7856a50..a3123fb 100644
 --- a/crates/webos/src/main.rs
 +++ b/crates/webos/src/main.rs
 @@ -196,6 +196,9 @@ mod run {
@@ -103,3 +216,18 @@ index 7856a50..cf38e46 100644
                  _ => {}
              }
          }
+@@ -384,7 +395,6 @@ mod run {
+         });
+         let _ = started.set(page.clone());
+         tv.run(&page, shape);
+-        runs.end();
+         let stopped = page.stop_and_wait();
+         video.lock().unwrap().take();
+         // The display thread calls SDL as it ends, which can be after the wait.
+@@ -394,5 +404,6 @@ mod run {
+             std::mem::forget(tv);
+         }
+         luna::close();
++        runs.end();
+     }
+ }

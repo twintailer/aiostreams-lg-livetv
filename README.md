@@ -1,8 +1,14 @@
 # AIOStreams für LG-Fernseher mit schnellem Live-TV
 
-Inoffizielles Update der [AIOStreams-App 0.18.0](https://github.com/Viren070/AIOStreams/tree/webos-v0.18.0) für webOS. Version 0.18.3 verkürzt bei passenden HLS-Sendern den Start und den Abstand zum Live-Signal.
+Inoffizielles Update der [AIOStreams-App 0.18.0](https://github.com/Viren070/AIOStreams/tree/webos-v0.18.0) für webOS. Version 0.18.4 behebt einen Absturz beim Schließen und bereitet die Wiedergabe von Live-Sendern früher vor.
 
-Auf einem LG mit webOS 6 und fünf Sekunden langen Videostücken dauerte es bei drei Sendern vom Tastendruck bis zum laufenden Bild ungefähr **1,4 bis 1,7 Sekunden**. Die App meldete den Start schon nach 0,8 bis 1,1 Sekunden. Die Bildzeiten sind aus den Bildzählern des Fernsehers geschätzt. Sender, Netzwerk und Gerät beeinflussen diese Werte.
+## Neu in 0.18.4
+
+- **Schließen der App.** Der Grafikthread erhält ein ausdrückliches Stoppsignal. Zuvor wartete er beim Beenden auf eine Verbindung, die er selbst offen hielt. Der Renderer kann das Grafikfenster jetzt nach dem Ende dieses Threads freigeben.
+- **Senderwechsel.** Nach einem erfolgreichen Start kann der LG bei weiteren Sendern derselben Quelle den Player vorbereiten, während die App die aktuelle HLS-Liste anfordert. Bei unbekannten Quellen wartet die App zunächst bis zu 45 Millisekunden auf die Liste. Nach einem Fehlschlag prüft sie die Quelle beim nächsten Mal wieder vollständig.
+- **Grenzen.** Der Gewinn ist bei schnellen Antworten klein. Je länger das Abrufen der Liste dauert, desto mehr davon kann mit dem Aufbau des Players zusammenfallen. Die App lädt erst nach der Senderwahl. Es gibt keine Hintergrundwiedergabe anderer Sender.
+
+Im Vergleich auf einem LG mit webOS 6 lag die Zeit vom Start des Players bis zum laufenden Bild bei schnellen Antworten im Mittel bei 1,13 Sekunden mit dem bisherigen Ablauf und 1,10 Sekunden mit parallelem Start (je fünf Versuche). Mit 280 Millisekunden zusätzlicher Wartezeit auf die Liste waren es 1,39 und 1,13 Sekunden (je drei Versuche). Die Werte sind aus den Bildzählern geschätzt. Für die Bedienung ab Tastendruck kommt die Zeit der Oberfläche hinzu.
 
 ## Installation über den Homebrew Channel
 
@@ -21,7 +27,7 @@ Das Paket verwendet die App-ID der offiziellen App. Eine vorhandene Installation
 
 Der LG-Player decodiert beim Öffnen einer Live-Liste auch ältere Stücke vor dem gewünschten Startpunkt. Version 0.18.2 startet deshalb am Anfang der Liste und korrigiert die Uhr mit einem Zeitsprung. Bei einer Liste mit zehn Stücken zu je fünf Sekunden ergibt das rund 50 Sekunden Rückstand.
 
-Version 0.18.3 stellt dem Player auf dem Fernseher eine kürzere Startliste bereit. Sie enthält in diesem Beispiel die letzten drei Stücke, also rund **15 Sekunden** plus den zeitlichen Versatz beim Anbieter. Der Zeitsprung entfällt. Die Liste wächst beim Nachladen wieder mit, damit der Player bei kurzen Netzschwankungen noch auf ältere Stücke zugreifen kann.
+Seit Version 0.18.3 stellt die App dem Player auf dem Fernseher eine kürzere Startliste bereit. Sie enthält in diesem Beispiel die letzten drei Stücke, also rund **15 Sekunden** plus den zeitlichen Versatz beim Anbieter. Der Zeitsprung entfällt. Die Liste wächst beim Nachladen wieder mit, damit der Player bei kurzen Netzschwankungen noch auf ältere Stücke zugreifen kann.
 
 - Die App bearbeitet nur die Liste im Arbeitsspeicher. Der Fernseher lädt die Videodaten direkt vom jeweiligen Anbieter. Es ist kein zusätzlicher Server nötig.
 - Der neue Start greift bei einfachen Live-HLS-Listen mit einer Qualitätsstufe. Bei mehreren Varianten, separaten Tonspuren, Verschlüsselung oder ungeeigneten Listen bleibt die bisherige Wiedergabe erhalten. Listen über 90 Sekunden laufen über den normalen Player.
@@ -30,7 +36,7 @@ Version 0.18.3 stellt dem Player auf dem Fernseher eine kürzere Startliste bere
 
 ## Build und Tests
 
-Der [Release-Workflow](.github/workflows/release.yml) prüft das offizielle IPK per SHA-256 und baut [Renderer v0.9.1](https://github.com/AIOStreams/renderer/tree/591e0909ed8ba7d33015b063489ca8b2ef57d382) mit [renderer.patch](renderer.patch). Der Patch erweitert den vorhandenen lokalen HTTP-Server um eine aktualisierbare Liste. Er lauscht nur auf 127.0.0.1 und erzeugt für jeden Start einen zufälligen Pfad.
+Der [Release-Workflow](.github/workflows/release.yml) prüft das offizielle IPK per SHA-256 und baut [Renderer v0.9.1](https://github.com/AIOStreams/renderer/tree/591e0909ed8ba7d33015b063489ca8b2ef57d382) mit [renderer.patch](renderer.patch). Der Patch korrigiert das Beenden des Grafikthreads und erweitert den vorhandenen lokalen HTTP-Server um eine aktualisierbare Liste. Er lauscht nur auf 127.0.0.1 und erzeugt für jeden Start einen zufälligen Pfad.
 
 [patch.py](patch.py) fügt [live.js](live.js) und den Rückfall auf die bisherige Wiedergabe in die originale `start.js` ein. [start.patch](start.patch) zeigt die gesamte Änderung zur Ansicht. Mit der erzeugten `app/start.js` führt `node --test test.cjs` die Tests ohne Fernseher oder echte Senderadressen aus. [build.mjs](build.mjs) packt die Dateien mit dem neuen Renderer und der Versionsnummer als IPK.
 

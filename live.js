@@ -75,8 +75,10 @@
         session.watch = setTimeout(() => fallback(session), 1000);
         return;
       }
+      lastLiveOrigin = null;
+      slowOrigin = session.origin;
       log('live: switching to direct playback');
-      reopen({ ...source, direct: true });
+      reopen({ ...source, direct: true, plain: session.probe.short === false });
     }
 
     function schedule(session, ms) {
@@ -105,9 +107,12 @@
       }, ms);
     }
 
-    async function prepareLive(url, headers, probe) {
-      const controller = new AbortController();
-      const session = rolling = { controller, headers };
+    // Remember only the origins of the last success and fallback. Never
+    // reuse signed playlists or video data, or open a channel before selection.
+    let lastLiveOrigin = null;
+    let slowOrigin = null;
+
+    async function firstWindow(url, headers, controller, probe) {
       const timeout = setTimeout(() => controller.abort(), 1800);
       try {
         let list = await readList(url, headers, controller.signal);
@@ -126,21 +131,57 @@
         probe.short = seconds > 0 && seconds * 1000 <= LONGEST_LIVE_MS &&
           !list.lines.includes('#EXT-X-ENDLIST');
         const window = liveWindow(list.lines, list.base);
-        if (!window || rolling !== session || controller.signal.aborted) return null;
-        const local = await ask({ type: 'loopback', live: window.body, url: '' });
-        if (!local.url) return null;
-        if (rolling !== session || controller.signal.aborted) {
-          post({ type: 'live-refresh', url: local.url, body: '' });
-          return null;
-        }
-        Object.assign(session, window, { url: local.url, mediaUrl: url, updated: performance.now() });
-        schedule(session, window.target * 500);
-        session.watch = setTimeout(() => fallback(session), 4000);
-        return session.url;
+        return window && { ...window, mediaUrl: url };
       } catch {
         return null;
       } finally {
         clearTimeout(timeout);
+      }
+    }
+
+    async function prepareLive(url, headers, probe) {
+      let origin;
+      try {
+        origin = new URL(url).origin;
+      } catch {
+        return null;
+      }
+      const controller = new AbortController();
+      const session = rolling = { controller, headers, origin, probe };
+      const pending = firstWindow(url, headers, controller, probe);
+      let grace;
+      try {
+        // Give unknown sources 45 ms to rule out incompatible lists. Overlap
+        // slower requests with decoder setup. After a fallback always check
+        // that origin first until a compatible list plays successfully.
+        let initial;
+        if (!origin || origin === slowOrigin) initial = await pending;
+        else if (origin !== lastLiveOrigin) {
+          initial = await Promise.race([
+            pending,
+            new Promise(resolve => { grace = setTimeout(resolve, 45); }),
+          ]);
+        }
+        const parallel = initial === undefined;
+        if (rolling !== session || (!parallel && !initial)) return null;
+        const local = await ask({ type: 'loopback', live: initial?.body ?? '', url: '' });
+        if (!local.url) return null;
+        if (rolling !== session) {
+          post({ type: 'live-refresh', url: local.url, body: '' });
+          return null;
+        }
+        session.url = local.url;
+        session.watch = setTimeout(() => fallback(session), 4000);
+        void pending.then(window => {
+          if (rolling !== session) return;
+          if (!window) return fallback(session);
+          if (parallel) post({ type: 'live-refresh', url: session.url, body: window.body });
+          Object.assign(session, window, { updated: performance.now() });
+          schedule(session, window.target * 500);
+        });
+        return session.url;
+      } finally {
+        clearTimeout(grace);
         if (rolling === session && !session.url) stopRolling();
       }
     }

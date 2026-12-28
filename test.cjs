@@ -132,3 +132,83 @@ test('a stale playlist switches back to the original stream', async () => {
   for (let i = 0; i < 5; i++) await app.fire(2500);
   assert.equal(app.loads()[1].payload.uri, url);
 });
+
+async function afterFirstChannel() {
+  let finish;
+  const app = open(u => u === url ? playlist() : new Promise(resolve => { finish = resolve; }));
+  await app.start();
+  app.event({ loadCompleted: true });
+  app.event({ playing: true });
+  app.send({ type: 'player-stop' });
+  return { app, resolve: body => finish(body) };
+}
+
+test('same origin opens the next player before its fresh list arrives', async () => {
+  const { app, resolve } = await afterFirstChannel();
+  const next = new URL('next.m3u8', url).href;
+  await app.start({ url: next });
+  assert.equal(app.requests.at(-1).u, next);
+  assert.equal(app.loads().length, 2);
+  assert.equal(app.calls.findLast(m => m.type === 'loopback').live, '');
+  resolve(playlist(200));
+  await app.flush();
+  assert.match(app.calls.findLast(m => m.type === 'live-refresh').body, /seg207\.ts/);
+  assert.equal(app.loads().length, 2);
+  app.event({ loadCompleted: true });
+  app.event({ playing: true });
+  app.send({ type: 'player-stop' });
+  assert.equal(app.timers.size, 0);
+});
+
+test('a different origin is checked first', async () => {
+  const { app, resolve } = await afterFirstChannel();
+  await app.start({ url: 'https://other.example.org/channel.m3u8' });
+  assert.equal(app.loads().length, 1);
+  app.send({ type: 'player-stop' });
+  resolve(playlist(200));
+  await app.flush();
+  assert.equal(app.loads().length, 1);
+  assert.equal(app.timers.size, 0);
+});
+
+test('closing a pending local window discards a late playlist', async () => {
+  const { app, resolve } = await afterFirstChannel();
+  await app.start({ url: new URL('next.m3u8', url).href });
+  app.send({ type: 'player-stop' });
+  resolve(playlist(200));
+  await app.flush();
+  assert.equal(app.calls.findLast(m => m.type === 'live-refresh').body, '');
+  assert.equal(app.timers.size, 0);
+});
+
+test('unsupported next channel unloads the pending player and opens directly', async () => {
+  const { app, resolve } = await afterFirstChannel();
+  const next = new URL('archive.m3u8', url).href;
+  await app.start({ url: next });
+  resolve(playlist(200, 30));
+  await app.flush();
+  assert.equal(app.loads().length, 3);
+  assert.equal(app.loads().at(-1).payload.uri, next);
+  assert.equal(app.loads().at(-1).payload.payload.option.transmission?.playTime, undefined);
+  assert.equal(app.calls.findLast(m => m.type === 'live-refresh').body, '');
+  app.send({ type: 'player-stop' });
+  assert.equal(app.timers.size, 0);
+});
+
+test('slow first list overlaps decoder setup and refreshes the reserved address', async () => {
+  let finish;
+  const app = open(() => new Promise(resolve => { finish = resolve; }));
+  await app.start();
+  assert.equal(app.loads().length, 0);
+  await app.fire(45);
+  assert.equal(app.loads().length, 1);
+  const local = app.loads()[0].payload.uri;
+  assert.match(local, /^http:\/\/127\.0\.0\.1:/);
+  finish(playlist());
+  await app.flush();
+  const updated = app.calls.find(m => m.type === 'live-refresh');
+  assert.equal(updated.url, local);
+  assert.match(updated.body, /seg107\.ts/);
+  app.send({ type: 'player-stop' });
+  assert.equal(app.timers.size, 0);
+});

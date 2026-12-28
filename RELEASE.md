@@ -1,7 +1,7 @@
 Inoffizielles Update für AIOStreams auf LG-Fernsehern mit webOS.
 
-- Schnellere Starts bei einfachen HLS-Live-Sendern ohne den bisherigen Zeitsprung.
-- Bei fünf Sekunden langen Videostücken startet der Player typischerweise rund 15 statt 50 Sekunden hinter dem Listenende einer 50-Sekunden-Liste.
-- Automatischer Wechsel zur bisherigen Wiedergabe, wenn der neue Start scheitert oder die Liste stehen bleibt.
+- Der Grafikthread beendet sich vor dem Abbau des Fensters. Damit entfällt der auf webOS 6 reproduzierte Absturz beim Schließen.
+- Der Player kann starten, während die App die aktuelle HLS-Liste abruft. Das hilft vor allem bei langsamen Antworten und beim Umschalten zwischen Sendern derselben Quelle.
+- Abgebrochene Starts verwerfen verspätete Antworten. Nicht unterstützte Listen verwenden weiterhin den bisherigen Wiedergabeweg.
 
-Der Fernseher lädt die Videodaten direkt vom Anbieter. Die tatsächliche Startzeit hängt vom Sender, vom Netzwerk und vom Gerät ab. Installation über den Homebrew Channel oder mit dem IPK dieses Releases.
+Das Update verwendet die vorhandene App-ID und ist über den Homebrew Channel oder als IPK erhältlich.
