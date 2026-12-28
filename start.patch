@@ -1,0 +1,240 @@
+--- a/packages/webos/app/start.js
++++ b/packages/webos/app/start.js
+@@ -12,6 +12,21 @@
+   const LONGEST_GUESS_MS = 2000;
+   // The pipeline plays the picture on without the sound it can't decode.
+   const AUDIO_UNSUPPORTED = 200;
++  // The pipeline decodes a live playlist from its beginning to where it starts, about 15 s of work
++  // at the usual three segments from the end. Told to start at the beginning it plays at once, once
++  // a seek there has put its clock right. A seek further on makes it catch up with the picture frozen,
++  // so a channel plays from the playlist's beginning, unless that is this far back.
++  const LONGEST_LIVE_MS = 90_000;
++  // At times it is stuck from the load on: it buffers, and never says it has loaded. It is opened
++  // again then, the plain way after a few tries.
++  const QUICK_OPEN_MS = 6000;
++  const QUICK_LOAD_MS = 1200;
++  const QUICK_SEEK_MS = 2500;
++  const QUICK_TRIES = 3;
++  // The picture can stand still this far into playing, until it is in step with the sound.
++  const QUICK_SETTLE_MS = 1200;
++  // After this many channels the quick way did not open, it is left alone.
++  const QUICK_FAILS = 2;
+   // The TV gave the pipeline to another app.
+   const TAKEN = 600;
+ 
+@@ -171,6 +186,11 @@
+     // Unloaded where it was, to load again on Play.
+     let taken = false;
+     let reloading = false;
++    // A quick start under way: whether the playlist is short, and the seek done. Null when done.
++    let quick = null;
++    let quickTimer = 0;
++    let quickFails = 0;
++    let openedAt = 0;
+ 
+     const send = (method, payload = {}) =>
+       media && call(`${MEDIA}/${method}`, { mediaId: media.id, ...payload });
+@@ -212,6 +232,8 @@
+ 
+     function ended(reason, error) {
+       opening = false;
++      quick = null;
++      clearTimeout(quickTimer);
+       if (error) log(`player: ${error}`);
+       emit({ type: 'player-ended', reason, error });
+     }
+@@ -237,9 +259,82 @@
+       return Object.values(header).some(Boolean) ? header : null;
+     }
+ 
++    // Whether a live playlist is short enough to play from its beginning.
++    async function isShort(url, headers = {}) {
++      let reply = await fetch(url, { headers });
++      let lines = (await reply.text()).split(/\r?\n/);
++      const variant = lines.findIndex((l) => l.startsWith('#EXT-X-STREAM-INF'));
++      if (variant >= 0) {
++        const next = lines.slice(variant + 1).find((l) => l && l[0] !== '#');
++        reply = await fetch(new URL(next, reply.url || url).href, { headers });
++        lines = (await reply.text()).split(/\r?\n/);
++      }
++      let seconds = 0;
++      for (const line of lines)
++        if (line.startsWith('#EXTINF:')) seconds += parseFloat(line.slice(8));
++      return seconds > 0 && seconds * 1000 <= LONGEST_LIVE_MS;
++    }
++
++    function quickLimit(ms, why) {
++      clearTimeout(quickTimer);
++      quickTimer = setTimeout(quickFailed, ms, why);
++    }
++
++    async function quickSeek() {
++      quickLimit(QUICK_SEEK_MS, 'no playlist');
++      const load = loads;
++      const short = await quick.short;
++      if (load !== loads || !quick) return;
++      if (!short) return quickFailed('not one to play from its beginning', true);
++      quickLimit(QUICK_SEEK_MS, 'no picture');
++      void send('seek', { position: 0 });
++    }
++
++    // Until the seek is done the times are of where it opened.
++    function quickStep(time) {
++      if (!quick.arrived || time > LONGEST_LIVE_MS) return;
++      if (quick.last === undefined || time <= quick.last) {
++        quick.last = time;
++        return;
++      }
++      if (time < QUICK_SETTLE_MS) {
++        quick.last = time;
++        quickLimit(QUICK_SEEK_MS, 'stalled');
++        return;
++      }
++      quick = null;
++      clearTimeout(quickTimer);
++      quickFails = 0;
++      state.buffering = false;
++      state.positionMs = time;
++      state.positionAt = performance.now();
++      log(`live: playing after ${Math.round(performance.now() - openedAt)} ms`);
++      if (!paused) restarted();
++      report();
++    }
++
++    function quickFailed(why, plain) {
++      if (paused) {
++        quickTimer = setTimeout(quickFailed, QUICK_SEEK_MS, why, plain);
++        return;
++      }
++      const tries = plain ? QUICK_TRIES : (source.tries ?? 0) + 1;
++      if (tries === QUICK_TRIES && !plain) quickFails++;
++      log(`live: ${why}, opening it again`);
++      const again = { ...source, tries };
++      const picks = picked;
++      const wasLoaded = loaded;
++      const since = openedAt;
++      void load(again);
++      picked = picks;
++      reloading = wasLoaded;
++      openedAt = since;
++    }
++
+     async function load(message) {
+       close();
+       source = message;
++      openedAt = performance.now();
+       const load = ++loads;
+       startMs = message.startMs ?? 0;
+       state = { buffering: true };
+@@ -256,6 +351,19 @@
+       else option.useSeekableRanges = true;
+       const header = httpHeader(message.headers);
+       if (header) option.transmission = { httpHeader: header };
++      if (
++        message.live &&
++        (message.tries ?? 0) < QUICK_TRIES &&
++        !paused &&
++        isHls(url) &&
++        quickFails < QUICK_FAILS
++      ) {
++        quick = {
++          short: isShort(url, message.headers).catch(() => false),
++        };
++        quickLimit(QUICK_OPEN_MS, 'nothing came');
++        option.transmission = { ...option.transmission, playTime: { start: 1 } };
++      }
+       const reply = await call(`${MEDIA}/load`, {
+         uri: url,
+         type: 'media',
+@@ -283,7 +391,9 @@
+     function onEvent(event) {
+       if (event.currentTime !== undefined) {
+         const time = event.currentTime;
+-        state.positionMs = typeof time === 'object' ? time.currentTime : time;
++        const at = typeof time === 'object' ? time.currentTime : time;
++        if (quick) return quickStep(at);
++        state.positionMs = at;
+         state.positionAt = performance.now();
+         return;
+       }
+@@ -295,7 +405,11 @@
+         pickSubtitle();
+         if (!reloading) emit({ type: 'player-event', name: 'loaded' });
+         reloading = false;
+-        if (startMs > 0) seek(startMs);
++        if (quick) {
++          state.buffering = true;
++          restarting = true;
++          void quickSeek();
++        } else if (startMs > 0) seek(startMs);
+         else if (paused) restarted();
+         else restarting = true;
+       } else if (event.sourceInfo) {
+@@ -304,6 +418,14 @@
+         const { width, height, frameRate } = event.videoInfo;
+         Object.assign(state, { width, height, frameRate });
+         void ask({ type: 'video-window', video: event.videoInfo });
++      } else if (quick && event.bufferRange && !loaded) {
++        if (!quick.buffers) quickLimit(QUICK_LOAD_MS, 'stuck loading');
++        quick.buffers = true;
++      } else if (
++        quick &&
++        (event.bufferingStart || event.bufferingEnd || event.playing)
++      ) {
++        return;
+       } else if (event.bufferingStart) {
+         anchor();
+         state.buffering = true;
+@@ -313,9 +435,14 @@
+       } else if (event.playing) {
+         anchor();
+         state.buffering = false;
+-        if (restarting) restarted();
++        if (restarting) {
++          if (source.live)
++            log(`live: playing after ${Math.round(performance.now() - openedAt)} ms`);
++          restarted();
++        }
+       } else if (event.seekDone) {
+-        seekNext();
++        if (quick) quick.arrived = true;
++        else seekNext();
+       } else if (event.endOfStream) {
+         ended('eof', null);
+       } else if (event.error) {
+@@ -323,6 +450,7 @@
+         if (!errorCode) return;
+         if (errorCode === AUDIO_UNSUPPORTED) return log(`player: ${errorText}`);
+         if (errorCode === TAKEN) return release();
++        if (quick) return quickFailed(`${errorCode} ${errorText ?? ''}`.trim());
+         return ended('error', `${errorCode} ${errorText ?? ''}`.trim());
+       } else {
+         return;
+@@ -407,7 +535,8 @@
+     // The pipeline takes one seek at a time, and drops any made before it has loaded.
+     function seek(positionMs) {
+       if (taken) state.positionMs = positionMs;
+-      if (!media) return;
++      // One made during a quick start would freeze the picture.
++      if (!media || quick) return;
+       if (!loaded) {
+         startMs = positionMs;
+         return;
+@@ -430,6 +559,8 @@
+     }
+ 
+     function release() {
++      quick = null;
++      clearTimeout(quickTimer);
+       anchor();
+       state.positionAt = 0;
+       seeking = false;
+@@ -457,6 +588,8 @@
+       opening = false;
+       taken = false;
+       reloading = false;
++      quick = null;
++      clearTimeout(quickTimer);
+       clearInterval(reporter);
+       if (media) post({ type: 'video-bind', mediaId: null });
+       media?.unsubscribe();

@@ -1,0 +1,34 @@
+name: release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  OFFICIAL: https://github.com/Viren070/AIOStreams/releases/download/webos-v0.18.0/aiostreams-webos.ipk
+  OFFICIAL_SHA256: f7a5a4fd322b484041ceecff5714d5620979f6e7f3c86f1a359630aeeacf7212
+  APP: usr/palm/applications/io.github.viren070.aiostreams
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the official app
+        run: |
+          mkdir -p base app
+          curl -fsSL "$OFFICIAL" -o base/official.ipk
+          echo "$OFFICIAL_SHA256  base/official.ipk" | sha256sum -c
+          cd base && ar x official.ipk && tar xf data.tar.*
+      - name: Patch and pack
+        run: |
+          python3 patch.py "base/$APP/start.js" app/start.js
+          node --check app/start.js
+          node build.mjs "base/$APP"
+          cp out/*.ipk aiostreams-lg-livetv.ipk
+          sha256sum aiostreams-lg-livetv.ipk app/start.js
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh release create "v$version" aiostreams-lg-livetv.ipk --target "$GITHUB_SHA" \
+            --title "$version" --notes "AIOStreams 0.18.0 for LG TVs with quick live channels. Unofficial build."
