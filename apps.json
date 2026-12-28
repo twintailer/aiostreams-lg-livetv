@@ -1,0 +1,23 @@
+{
+  "packages": [
+    {
+      "id": "io.github.viren070.aiostreams",
+      "title": "AIOStreams (schnelles Live-TV)",
+      "iconUri": "https://raw.githubusercontent.com/Viren070/AIOStreams/main/packages/webos/app/largeIcon.png",
+      "shortDescription": "Inoffizielle AIOStreams-Version: Live-Sender starten in etwa 2,5 statt 15 Sekunden.",
+      "manifest": {
+        "id": "io.github.viren070.aiostreams",
+        "version": "0.18.2",
+        "type": "native",
+        "title": "AIOStreams (schnelles Live-TV)",
+        "iconUri": "https://raw.githubusercontent.com/Viren070/AIOStreams/main/packages/webos/app/largeIcon.png",
+        "sourceUrl": "https://github.com/twintailer/aiostreams-lg-livetv",
+        "rootRequired": false,
+        "ipkUrl": "https://github.com/twintailer/aiostreams-lg-livetv/releases/download/v0.18.2/aiostreams-lg-livetv.ipk",
+        "ipkHash": {
+          "sha256": "04f3a5844d574e3f3cbcc2c542e83d1cf5fa54e90bc9e439aeadcee1a3660610"
+        }
+      }
+    }
+  ]
+}
