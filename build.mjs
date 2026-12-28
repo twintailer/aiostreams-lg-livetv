@@ -26,6 +26,7 @@ const app = `usr/palm/applications/${id}`;
 const PARTS = /^(appinfo\.json|icon\.png|largeIcon\.png|page\.json|renderer|lib\/.+|web\/.+)$/;
 addFolder(base, app, (name) => PARTS.test(name));
 add(`${app}/appinfo.json`, Buffer.from(JSON.stringify({ ...official, version }, null, 2)));
+add(`${app}/renderer`, readFileSync('app/renderer'), 0o755);
 add(`${app}/start.js`, readFileSync('app/start.js'));
 add(
   `usr/palm/packages/${id}/packageinfo.json`,

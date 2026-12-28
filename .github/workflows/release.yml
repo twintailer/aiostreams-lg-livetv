@@ -12,23 +12,63 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Unpack the official app
         run: |
           mkdir -p base app
           curl -fsSL "$OFFICIAL" -o base/official.ipk
           echo "$OFFICIAL_SHA256  base/official.ipk" | sha256sum -c
           cd base && ar x official.ipk && tar xf data.tar.*
+      - uses: actions/checkout@v4
+        with:
+          repository: AIOStreams/renderer
+          ref: 591e0909ed8ba7d33015b063489ca8b2ef57d382 # v0.9.1
+          path: renderer
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup toolchain install nightly-2026-12-28 --profile minimal -c rust-src,llvm-tools
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Fetch and verify renderer libraries
+        working-directory: renderer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git apply ../renderer.patch
+          gh release download "v8-$(cat v8/version.txt)" -R AIOStreams/renderer -p libscript-linux-arm.tar.gz
+          sha256sum -c --ignore-missing v8/SHA256SUMS
+          mkdir -p v8/prebuilt libs/prebuilt
+          tar -xzf libscript-linux-arm.tar.gz -C v8/prebuilt
+          gh release download "$(cat libs/version.txt)" -R AIOStreams/libs -p libs-linux-softfp-armv7l.zip
+          sha256sum -c --ignore-missing libs/SHA256SUMS
+          unzip -q libs-linux-softfp-armv7l.zip -d libs/prebuilt/linux-arm
+      - name: Build the renderer with a refreshable loopback playlist
+        working-directory: renderer
+        run: |
+          npm ci --prefix dom
+          npm run build --prefix dom
+          node scripts/sources.mjs
+          sed -i 's/cargo +nightly build/cargo +nightly-2026-12-28 build/' scripts/tv.sh
+          export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+          scripts/tv.sh webos --locked
+          strip="$(rustc +nightly-2026-12-28 --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-strip"
+          "$strip" -o ../app/renderer target/armv7-tv-linux-gnueabi/release/renderer
       - name: Patch and pack
         run: |
           python3 patch.py "base/$APP/start.js" app/start.js
           node --check app/start.js
+          node --test test.cjs
           node build.mjs "base/$APP"
           cp out/*.ipk aiostreams-lg-livetv.ipk
-          sha256sum aiostreams-lg-livetv.ipk app/start.js
+          sha256sum aiostreams-lg-livetv.ipk app/start.js app/renderer
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(node -p "require('./package.json').version")
           gh release create "v$version" aiostreams-lg-livetv.ipk --target "$GITHUB_SHA" \
-            --title "$version" --notes "AIOStreams 0.18.0 for LG TVs with quick live channels. Unofficial build."
+            --title "$version" --notes-file RELEASE.md

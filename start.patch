@@ -1,9 +1,10 @@
 --- a/packages/webos/app/start.js
 +++ b/packages/webos/app/start.js
-@@ -12,6 +12,21 @@
+@@ -14,6 +14,22 @@
    const LONGEST_GUESS_MS = 2000;
    // The pipeline plays the picture on without the sound it can't decode.
    const AUDIO_UNSUPPORTED = 200;
++  // Fallback for channels without a rolling window.
 +  // The pipeline decodes a live playlist from its beginning to where it starts, about 15 s of work
 +  // at the usual three segments from the end. Told to start at the beginning it plays at once, once
 +  // a seek there has put its clock right. A seek further on makes it catch up with the picture frozen,
@@ -22,7 +23,7 @@
    // The TV gave the pipeline to another app.
    const TAKEN = 600;
  
-@@ -171,6 +186,11 @@
+@@ -173,6 +189,11 @@
      // Unloaded where it was, to load again on Play.
      let taken = false;
      let reloading = false;
@@ -34,19 +35,166 @@
  
      const send = (method, payload = {}) =>
        media && call(`${MEDIA}/${method}`, { mediaId: media.id, ...payload });
-@@ -212,6 +232,8 @@
+@@ -214,6 +235,9 @@
  
      function ended(reason, error) {
        opening = false;
++      stopRolling();
 +      quick = null;
 +      clearTimeout(quickTimer);
        if (error) log(`player: ${error}`);
        emit({ type: 'player-ended', reason, error });
      }
-@@ -237,9 +259,82 @@
+@@ -239,9 +263,233 @@
        return Object.values(header).some(Boolean) ? header : null;
      }
  
++    // Only trim simple, single-rendition live playlists. Delegate encryption,
++    // discontinuities, alternate tracks, multi-bitrate and DVR to the player.
++    function httpUrl(value, base) {
++      const url = new URL(value, base);
++      if (!/^https?:$/.test(url.protocol) || url.username || url.password)
++        throw new Error('unsupported HLS address');
++      return url.href;
++    }
++
++    function liveWindow(lines, base, first) {
++      const segments = [];
++      let target, sequence, duration, version;
++      for (const line of lines.slice(1)) {
++        if (/^#EXT-X-TARGETDURATION:\d+$/.test(line)) target = Number(line.split(':')[1]);
++        else if (/^#EXT-X-MEDIA-SEQUENCE:\d+$/.test(line)) sequence = Number(line.split(':')[1]);
++        else if (/^#EXT-X-VERSION:\d+$/.test(line)) version = line;
++        else if (/^#EXTINF:\d+(\.\d+)?,/.test(line) && duration === undefined)
++          duration = parseFloat(line.slice(8));
++        else if (!line.startsWith('#') && duration > 0) {
++          segments.push({ duration, url: httpUrl(line, base) });
++          duration = undefined;
++        } else if (line.startsWith('#EXT') && !/^#EXT-X-(PROGRAM-DATE-TIME:|INDEPENDENT-SEGMENTS$)/.test(line))
++          return null;
++        else if (!line.startsWith('#')) return null;
++      }
++      if (lines[0] !== '#EXTM3U' || !Number.isSafeInteger(sequence + segments.length) ||
++          !(target >= 1 && target <= 10) || duration !== undefined ||
++          segments.length < 3 || segments.some(s => s.duration > target + 0.5) ||
++          segments.reduce((sum, s) => sum + s.duration, 0) * 1000 > LONGEST_LIVE_MS)
++        return null;
++
++      // Start three target durations back, with at least twelve seconds in
++      // reserve. Let the window grow on refresh so late reads still overlap.
++      let from = segments.length;
++      let seconds = 0;
++      while (from && (seconds < Math.max(12, 3 * target) || segments.length - from < 3))
++        seconds += segments[--from].duration;
++      if (seconds < 12) return null;
++      if (first !== undefined) from = Math.max(0, Math.min(from, first - sequence));
++      const body = [
++        '#EXTM3U', ...(version ? [version] : []),
++        '#EXT-X-TARGETDURATION:' + target,
++        '#EXT-X-MEDIA-SEQUENCE:' + (sequence + from),
++        '#EXT-X-START:TIME-OFFSET=0.01',
++        ...segments.slice(from).map(s => '#EXTINF:' + s.duration + ',\n' + s.url),
++        '',
++      ].join('\n');
++      return { body, target, first: sequence + from, end: sequence + segments.length };
++    }
++
++    async function readList(url, headers, signal) {
++      const reply = await fetch(url, { headers, signal });
++      if (!reply.ok) throw new Error('unavailable playlist');
++      const body = await reply.text();
++      if (body.length > 256 * 1024) throw new Error('large playlist');
++      const lines = body.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
++      return { lines, base: reply.url || url };
++    }
++
++    let rolling = null;
++
++    function stopRolling() {
++      if (!rolling) return;
++      clearTimeout(rolling.timer);
++      clearTimeout(rolling.watch);
++      rolling.controller?.abort();
++      if (rolling.url) post({ type: 'live-refresh', url: rolling.url, body: '' });
++      rolling = null;
++    }
++
++    function fallback(session) {
++      if (rolling !== session) return;
++      if (paused) {
++        clearTimeout(session.watch);
++        session.watch = setTimeout(() => fallback(session), 1000);
++        return;
++      }
++      log('live: switching to direct playback');
++      reopen({ ...source, direct: true });
++    }
++
++    function schedule(session, ms) {
++      session.timer = setTimeout(async () => {
++        if (rolling !== session) return;
++        let next;
++        const controller = session.controller = new AbortController();
++        const timeout = setTimeout(() => controller.abort(), 3000);
++        try {
++          const { lines, base } = await readList(session.mediaUrl, session.headers, controller.signal);
++          next = liveWindow(lines, base, session.first);
++        } catch {
++          // A transient network failure should not interrupt buffered playback.
++        } finally {
++          clearTimeout(timeout);
++        }
++        if (rolling !== session) return;
++        if (next && next.end > session.end) {
++          post({ type: 'live-refresh', url: session.url, body: next.body });
++          session.end = next.end;
++          session.updated = performance.now();
++        } else if (performance.now() - session.updated > Math.max(9000, 2200 * session.target)) {
++          return fallback(session);
++        }
++        schedule(session, next ? session.target * 500 : 800);
++      }, ms);
++    }
++
++    async function prepareLive(url, headers, probe) {
++      const controller = new AbortController();
++      const session = rolling = { controller, headers };
++      const timeout = setTimeout(() => controller.abort(), 1800);
++      try {
++        let list = await readList(url, headers, controller.signal);
++        const variants = list.lines.filter(l => l.startsWith('#EXT-X-STREAM-INF:'));
++        if (variants.length) {
++          const paths = list.lines.filter(l => !l.startsWith('#'));
++          if (variants.length !== 1 || paths.length !== 1 ||
++              list.lines.some(l => /^#EXT-X-(MEDIA:|SESSION-|DEFINE:|CONTENT-STEERING:)/.test(l)))
++            return null;
++          url = httpUrl(paths[0], list.base);
++          list = await readList(url, headers, controller.signal);
++        }
++        // Reuse the probe if this list needs the previous start method.
++        const seconds = list.lines.reduce((sum, line) =>
++          line.startsWith('#EXTINF:') ? sum + parseFloat(line.slice(8)) : sum, 0);
++        probe.short = seconds > 0 && seconds * 1000 <= LONGEST_LIVE_MS &&
++          !list.lines.includes('#EXT-X-ENDLIST');
++        const window = liveWindow(list.lines, list.base);
++        if (!window || rolling !== session || controller.signal.aborted) return null;
++        const local = await ask({ type: 'loopback', live: window.body, url: '' });
++        if (!local.url) return null;
++        if (rolling !== session || controller.signal.aborted) {
++          post({ type: 'live-refresh', url: local.url, body: '' });
++          return null;
++        }
++        Object.assign(session, window, { url: local.url, mediaUrl: url, updated: performance.now() });
++        schedule(session, window.target * 500);
++        session.watch = setTimeout(() => fallback(session), 4000);
++        return session.url;
++      } catch {
++        return null;
++      } finally {
++        clearTimeout(timeout);
++        if (rolling === session && !session.url) stopRolling();
++      }
++    }
 +    // Whether a live playlist is short enough to play from its beginning.
 +    async function isShort(url, headers = {}) {
 +      let reply = await fetch(url, { headers });
@@ -102,6 +250,8 @@
 +    }
 +
 +    function quickFailed(why, plain) {
++      if (!quick) return;
++      clearTimeout(quickTimer);
 +      if (paused) {
 +        quickTimer = setTimeout(quickFailed, QUICK_SEEK_MS, why, plain);
 +        return;
@@ -109,9 +259,12 @@
 +      const tries = plain ? QUICK_TRIES : (source.tries ?? 0) + 1;
 +      if (tries === QUICK_TRIES && !plain) quickFails++;
 +      log(`live: ${why}, opening it again`);
-+      const again = { ...source, tries };
++      reopen({ ...source, tries });
++    }
++
++    function reopen(again) {
 +      const picks = picked;
-+      const wasLoaded = loaded;
++      const wasLoaded = loaded || reloading;
 +      const since = openedAt;
 +      void load(again);
 +      picked = picks;
@@ -126,27 +279,55 @@
        const load = ++loads;
        startMs = message.startMs ?? 0;
        state = { buffering: true };
-@@ -256,6 +351,19 @@
+@@ -250,7 +498,15 @@
+       const { url } = message.url.startsWith('data:')
+         ? await ask({ type: 'loopback', url: message.url })
+         : message;
+-      const video = await ask({ type: 'video-window' });
++      if (load !== loads) return;
++      const eligible = message.live && !message.direct && !message.tries && !paused &&
++        !startMs && isHls(url) && /^https?:/i.test(message.url) &&
++        Object.keys(message.headers ?? {}).every(k => /^(user-agent|referer)$/i.test(k));
++      const probe = {};
++      const [video, local] = await Promise.all([
++        ask({ type: 'video-window' }),
++        eligible ? prepareLive(url, message.headers, probe) : null,
++      ]);
+       if (load !== loads) return;
+       if (!video.id) return ended('error', 'the TV has no window for video');
+       const option = { appId: app.id, windowId: video.id };
+@@ -258,8 +514,21 @@
        else option.useSeekableRanges = true;
        const header = httpHeader(message.headers);
        if (header) option.transmission = { httpHeader: header };
 +      if (
-+        message.live &&
++        !local && probe.short !== false && message.live &&
 +        (message.tries ?? 0) < QUICK_TRIES &&
 +        !paused &&
 +        isHls(url) &&
 +        quickFails < QUICK_FAILS
 +      ) {
 +        quick = {
-+          short: isShort(url, message.headers).catch(() => false),
++          short: probe.short ?? isShort(url, message.headers).catch(() => false),
 +        };
 +        quickLimit(QUICK_OPEN_MS, 'nothing came');
 +        option.transmission = { ...option.transmission, playTime: { start: 1 } };
 +      }
        const reply = await call(`${MEDIA}/load`, {
-         uri: url,
+-        uri: url,
++        uri: local || url,
          type: 'media',
-@@ -283,7 +391,9 @@
+         payload: { option },
+       });
+@@ -268,6 +537,7 @@
+           void call(`${MEDIA}/unload`, { mediaId: reply.mediaId });
+         return;
+       }
++      if (!reply.mediaId && rolling) return fallback(rolling);
+       if (!reply.mediaId)
+         return ended('error', reply.errorText ?? 'the pipeline refused it');
+       const unsubscribe = subscribe(
+@@ -285,7 +555,9 @@
      function onEvent(event) {
        if (event.currentTime !== undefined) {
          const time = event.currentTime;
@@ -157,7 +338,7 @@
          state.positionAt = performance.now();
          return;
        }
-@@ -295,7 +405,11 @@
+@@ -297,7 +569,11 @@
          pickSubtitle();
          if (!reloading) emit({ type: 'player-event', name: 'loaded' });
          reloading = false;
@@ -170,7 +351,7 @@
          else if (paused) restarted();
          else restarting = true;
        } else if (event.sourceInfo) {
-@@ -304,6 +418,14 @@
+@@ -306,6 +582,14 @@
          const { width, height, frameRate } = event.videoInfo;
          Object.assign(state, { width, height, frameRate });
          void ask({ type: 'video-window', video: event.videoInfo });
@@ -185,11 +366,12 @@
        } else if (event.bufferingStart) {
          anchor();
          state.buffering = true;
-@@ -313,9 +435,14 @@
+@@ -315,9 +599,15 @@
        } else if (event.playing) {
          anchor();
          state.buffering = false;
 -        if (restarting) restarted();
++        if (rolling) clearTimeout(rolling.watch);
 +        if (restarting) {
 +          if (source.live)
 +            log(`live: playing after ${Math.round(performance.now() - openedAt)} ms`);
@@ -202,15 +384,16 @@
        } else if (event.endOfStream) {
          ended('eof', null);
        } else if (event.error) {
-@@ -323,6 +450,7 @@
+@@ -325,6 +615,8 @@
          if (!errorCode) return;
          if (errorCode === AUDIO_UNSUPPORTED) return log(`player: ${errorText}`);
          if (errorCode === TAKEN) return release();
-+        if (quick) return quickFailed(`${errorCode} ${errorText ?? ''}`.trim());
++        if (rolling) return fallback(rolling);
++        if (quick) return quickFailed('player error ' + errorCode);
          return ended('error', `${errorCode} ${errorText ?? ''}`.trim());
        } else {
          return;
-@@ -407,7 +535,8 @@
+@@ -409,7 +701,8 @@
      // The pipeline takes one seek at a time, and drops any made before it has loaded.
      function seek(positionMs) {
        if (taken) state.positionMs = positionMs;
@@ -220,19 +403,21 @@
        if (!loaded) {
          startMs = positionMs;
          return;
-@@ -430,6 +559,8 @@
+@@ -432,6 +725,9 @@
      }
  
      function release() {
++      stopRolling();
 +      quick = null;
 +      clearTimeout(quickTimer);
        anchor();
        state.positionAt = 0;
        seeking = false;
-@@ -457,6 +588,8 @@
+@@ -459,6 +755,9 @@
        opening = false;
        taken = false;
        reloading = false;
++      stopRolling();
 +      quick = null;
 +      clearTimeout(quickTimer);
        clearInterval(reporter);

@@ -1,11 +1,13 @@
 # patch.py <start.js> <out>: starts live HLS channels at once
 import sys
+from pathlib import Path
 s=open(sys.argv[1],encoding='utf8').read()
 def r(a,b):
     global s
     assert s.count(a)==1,(s.count(a),a); s=s.replace(a,b)
 r("""  // The TV gave the pipeline to another app.
-""","""  // The pipeline decodes a live playlist from its beginning to where it starts, about 15 s of work
+""","""  // Fallback for channels without a rolling window.
+  // The pipeline decodes a live playlist from its beginning to where it starts, about 15 s of work
   // at the usual three segments from the end. Told to start at the beginning it plays at once, once
   // a seek there has put its clock right. A seek further on makes it catch up with the picture frozen,
   // so a channel plays from the playlist's beginning, unless that is this far back.
@@ -35,7 +37,7 @@ r("""    let reloading = false;
 r("""    async function load(message) {
       close();
       source = message;
-""","""    // Whether a live playlist is short enough to play from its beginning.
+""", Path(__file__).with_name("live.js").read_text(encoding="utf8") + """    // Whether a live playlist is short enough to play from its beginning.
     async function isShort(url, headers = {}) {
       let reply = await fetch(url, { headers });
       let lines = (await reply.text()).split(/\\r?\\n/);
@@ -90,6 +92,8 @@ r("""    async function load(message) {
     }
 
     function quickFailed(why, plain) {
+      if (!quick) return;
+      clearTimeout(quickTimer);
       if (paused) {
         quickTimer = setTimeout(quickFailed, QUICK_SEEK_MS, why, plain);
         return;
@@ -97,9 +101,12 @@ r("""    async function load(message) {
       const tries = plain ? QUICK_TRIES : (source.tries ?? 0) + 1;
       if (tries === QUICK_TRIES && !plain) quickFails++;
       log(`live: ${why}, opening it again`);
-      const again = { ...source, tries };
+      reopen({ ...source, tries });
+    }
+
+    function reopen(again) {
       const picks = picked;
-      const wasLoaded = loaded;
+      const wasLoaded = loaded || reloading;
       const since = openedAt;
       void load(again);
       picked = picks;
@@ -115,14 +122,14 @@ r("""    async function load(message) {
 r("""      if (header) option.transmission = { httpHeader: header };
 ""","""      if (header) option.transmission = { httpHeader: header };
       if (
-        message.live &&
+        !local && probe.short !== false && message.live &&
         (message.tries ?? 0) < QUICK_TRIES &&
         !paused &&
         isHls(url) &&
         quickFails < QUICK_FAILS
       ) {
         quick = {
-          short: isShort(url, message.headers).catch(() => false),
+          short: probe.short ?? isShort(url, message.headers).catch(() => false),
         };
         quickLimit(QUICK_OPEN_MS, 'nothing came');
         option.transmission = { ...option.transmission, playTime: { start: 1 } };
@@ -163,12 +170,14 @@ r("""      } else if (event.seekDone) {
 """)
 r("""        if (errorCode === TAKEN) return release();
 ""","""        if (errorCode === TAKEN) return release();
-        if (quick) return quickFailed(`${errorCode} ${errorText ?? ''}`.trim());
+        if (rolling) return fallback(rolling);
+        if (quick) return quickFailed('player error ' + errorCode);
 """)
 r("""      anchor();
       state.positionAt = 0;
       seeking = false;
-""","""      quick = null;
+""","""      stopRolling();
+      quick = null;
       clearTimeout(quickTimer);
       anchor();
       state.positionAt = 0;
@@ -177,12 +186,14 @@ r("""      anchor();
 r("""      reloading = false;
       clearInterval(reporter);
       if (media)""","""      reloading = false;
+      stopRolling();
       quick = null;
       clearTimeout(quickTimer);
       clearInterval(reporter);
       if (media)""")
 r("""        if (restarting) restarted();
-      } else if""","""        if (restarting) {
+      } else if""","""        if (rolling) clearTimeout(rolling.watch);
+        if (restarting) {
           if (source.live)
             log(`live: playing after ${Math.round(performance.now() - openedAt)} ms`);
           restarted();
@@ -196,7 +207,26 @@ r("""    function ended(reason, error) {
       opening = false;
 ""","""    function ended(reason, error) {
       opening = false;
+      stopRolling();
       quick = null;
       clearTimeout(quickTimer);
+""")
+r("""      const video = await ask({ type: 'video-window' });
+""","""      if (load !== loads) return;
+      const eligible = message.live && !message.direct && !message.tries && !paused &&
+        !startMs && isHls(url) && /^https?:/i.test(message.url) &&
+        Object.keys(message.headers ?? {}).every(k => /^(user-agent|referer)$/i.test(k));
+      const probe = {};
+      const [video, local] = await Promise.all([
+        ask({ type: 'video-window' }),
+        eligible ? prepareLive(url, message.headers, probe) : null,
+      ]);
+""")
+r("""        uri: url,
+""","""        uri: local || url,
+""")
+r("""      if (!reply.mediaId)
+""","""      if (!reply.mediaId && rolling) return fallback(rolling);
+      if (!reply.mediaId)
 """)
 open(sys.argv[2],'w',encoding='utf8',newline='\n').write(s)

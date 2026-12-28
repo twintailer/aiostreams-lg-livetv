@@ -1,0 +1,105 @@
+diff --git a/crates/webos/src/loopback.rs b/crates/webos/src/loopback.rs
+index f0853cb..af11f7f 100644
+--- a/crates/webos/src/loopback.rs
++++ b/crates/webos/src/loopback.rs
+@@ -1,5 +1,5 @@
+ use data_url::DataUrl;
+-use std::io::{BufRead, BufReader, Write};
++use std::io::{BufRead, BufReader, Read, Write};
+ use std::net::{Ipv4Addr, TcpListener, TcpStream};
+ use std::sync::{Arc, Mutex};
+
+@@ -41,6 +41,33 @@ impl Loopback {
+         })
+     }
+
++    /// One rolling list, kept in memory only. A late refresh cannot replace a new channel.
++    pub fn live(&self, body: &str) -> std::io::Result<String> {
++        let mut token = [0u8; 16];
++        std::fs::File::open("/dev/urandom")?.read_exact(&mut token)?;
++        let path = format!("/live-{:032x}.m3u8", u128::from_le_bytes(token));
++        let address = format!("http://127.0.0.1:{}{path}", self.port);
++        *self.served.lock().unwrap() = Served {
++            path,
++            kind: HLS.into(),
++            body: body.as_bytes().to_vec(),
++        };
++        Ok(address)
++    }
++
++    pub fn refresh(&self, url: &str, body: &str) {
++        let mut served = self.served.lock().unwrap();
++        if served.path.starts_with("/live-")
++            && url == format!("http://127.0.0.1:{}{}", self.port, served.path)
++        {
++            if body.is_empty() {
++                *served = Served::default();
++            } else {
++                served.body = body.as_bytes().to_vec();
++            }
++        }
++    }
++
+     pub fn playable(&mut self, url: &str) -> String {
+         let Ok(data) = DataUrl::process(url) else {
+             return url.into();
+@@ -61,7 +88,10 @@ impl Loopback {
+ }
+
+ fn answer(client: TcpStream, served: &Mutex<Served>) -> std::io::Result<()> {
+-    let mut reader = BufReader::new(&client);
++    let timeout = Some(std::time::Duration::from_secs(2));
++    client.set_read_timeout(timeout)?;
++    client.set_write_timeout(timeout)?;
++    let mut reader = BufReader::new((&client).take(65536));
+     let mut asked = String::new();
+     reader.read_line(&mut asked)?;
+     // Closing with some of the request unread resets the connection, answer and all.
+@@ -81,14 +111,16 @@ fn answer(client: TcpStream, served: &Mutex<Served>) -> std::io::Result<()> {
+             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+         );
+     }
++    let body = served.body.clone();
+     let head = format!(
+-        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
++        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+         served.kind,
+         served.body.len()
+     );
++    drop(served);
+     client.write_all(head.as_bytes())?;
+     if method != "HEAD" {
+-        client.write_all(&served.body)?;
++        client.write_all(&body)?;
+     }
+     Ok(())
+ }
+diff --git a/crates/webos/src/main.rs b/crates/webos/src/main.rs
+index 7856a50..cf38e46 100644
+--- a/crates/webos/src/main.rs
++++ b/crates/webos/src/main.rs
+@@ -196,6 +196,9 @@ mod run {
+                 }
+             }
+             let url = match loopback.as_mut() {
++                Some(loopback) if message["live"].is_string() => loopback
++                    .live(message["live"].as_str().unwrap_or_default())
++                    .unwrap_or_default(),
+                 Some(loopback) => loopback.playable(url),
+                 None => url.to_string(),
+             };
+@@ -237,6 +240,14 @@ mod run {
+                 "video-bind" => self.bind_video(&message),
+                 "player-frame" => self.frame_video(&message),
+                 "loopback" => self.serve(&message),
++                "live-refresh" => {
++                    if let Some(server) = self.loopback.lock().unwrap().as_ref() {
++                        server.refresh(
++                            message["url"].as_str().unwrap_or_default(),
++                            message["body"].as_str().unwrap_or_default(),
++                        );
++                    }
++                }
+                 _ => {}
+             }
+         }
