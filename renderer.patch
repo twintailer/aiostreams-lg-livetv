@@ -48,6 +48,104 @@ index 5554f3a..8170fab 100644
              Order::Attach(window, done) => {
                  let attached = self.attach(window);
                  self.is_attached = attached.is_ok();
+diff --git a/crates/webos/src/lib.rs b/crates/webos/src/lib.rs
+index 2fa2340..4eab80b 100644
+--- a/crates/webos/src/lib.rs
++++ b/crates/webos/src/lib.rs
+@@ -2,6 +2,7 @@
+ mod dl;
+ mod keys;
+ mod loopback;
++mod navigation;
+ pub mod luna;
+ mod runs;
+ mod screen;
+@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex};
+
+ const WHEEL_STEP: f32 = 120.0;
++const CURSOR_SHOW: i32 = 484;
+ const CURSOR_HIDE: i32 = 485;
+ /// What LG's keyboard covers of the screen's bottom, which SDL doesn't say.
+ const KEYBOARD_SHARE: f32 = 0.41;
+@@ -178,6 +180,7 @@ impl Tv {
+         });
+         let mut held = HashMap::new();
+         let mut mouse = Mouse::default();
++        let mut nav = navigation::Navigation::default();
+         let mut event = sdl::Event::new(0);
+         let has_keyboard = unsafe { sdl::SDL_HasScreenKeyboardSupport() != 0 };
+         loop {
+@@ -213,10 +216,26 @@ impl Tv {
+                 sdl::QUIT => break,
+                 sdl::KEYDOWN | sdl::KEYUP => {
+                     let key = &event.key(self.is_lgs_sdl);
++                    if key.scancode == CURSOR_SHOW {
++                        if key.kind == sdl::KEYDOWN && nav.shown(std::time::Instant::now()) {
++                            sdl::cursor(true);
++                        }
++                        continue;
++                    }
+                     if key.scancode == CURSOR_HIDE {
+                         page.pointer(mouse.input(Phase::Leave));
+                         continue;
+                     }
++                    // ArrowRight..ArrowUp in keys.rs. Never consume a key or
++                    // interrupt an active drag. webOS may omit CURSOR_HIDE.
++                    if key.kind == sdl::KEYDOWN
++                        && matches!(key.scancode, 79..=82)
++                        && mouse.buttons == 0
++                        && nav.arrow(std::time::Instant::now())
++                    {
++                        sdl::cursor(false);
++                        page.pointer(mouse.input(Phase::Leave));
++                    }
+                     let repeats = repeats_of(&mut held, key);
+                     let is_typing = self.is_typing.load(Ordering::Relaxed);
+                     let is_typed = is_typing && key.sym >= 0x20 && key.sym < 0x7F;
+@@ -226,6 +245,12 @@ impl Tv {
+                 }
+                 sdl::MOUSEMOTION => {
+                     let motion = unsafe { event.get::<sdl::MouseMotionEvent>() };
++                    if !nav.accept_motion((motion.x, motion.y), std::time::Instant::now()) {
++                        continue;
++                    }
++                    if nav.resume() {
++                        sdl::cursor(true);
++                    }
+                     (mouse.x, mouse.y) = (motion.x as f32, motion.y as f32);
+                     page.pointer(mouse.input(Phase::Move));
+                 }
+@@ -240,6 +265,9 @@ impl Tv {
+                         _ => continue,
+                     };
+                     let is_down = event.kind == sdl::MOUSEBUTTONDOWN;
++                    if is_down && nav.resume() {
++                        sdl::cursor(true);
++                    }
+                     mouse.buttons = if is_down {
+                         mouse.buttons | bit
+                     } else {
+@@ -248,6 +276,9 @@ impl Tv {
+                     page.pointer(mouse.input(if is_down { Phase::Down } else { Phase::Up }));
+                 }
+                 sdl::MOUSEWHEEL => {
++                    if nav.resume() {
++                        sdl::cursor(true);
++                    }
+                     let wheel = unsafe { event.get::<sdl::MouseWheelEvent>() };
+                     let turned = if wheel.direction == 1 { -1.0 } else { 1.0 };
+                     page.wheel(Wheel {
+@@ -271,6 +302,9 @@ impl Tv {
+                 _ => {}
+             }
+         }
++        if nav.resume() {
++            sdl::cursor(true);
++        }
+         page.detach();
+     }
+ }
 diff --git a/crates/webos/src/loopback.rs b/crates/webos/src/loopback.rs
 index f0853cb..06767ec 100644
 --- a/crates/webos/src/loopback.rs
@@ -231,3 +329,124 @@ index 7856a50..a3123fb 100644
 +        runs.end();
      }
  }
+diff --git a/crates/webos/src/navigation.rs b/crates/webos/src/navigation.rs
+new file mode 100644
+index 0000000..7023b8f
+--- /dev/null
++++ b/crates/webos/src/navigation.rs
+@@ -0,0 +1,89 @@
++use std::time::{Duration, Instant};
++
++// LG may still deliver motion from the hand pressing the D-pad. Do not let
++// that movement reselect the old card, even when a key is held for repeats.
++const SETTLE: Duration = Duration::from_millis(300);
++const SLOP: u32 = 18;
++
++#[derive(Default)]
++pub struct Navigation {
++    arrow: Option<Instant>,
++    anchor: Option<(i32, i32)>,
++}
++
++impl Navigation {
++    /// True only on the transition, so the page receives a single pointer leave.
++    pub fn arrow(&mut self, now: Instant) -> bool {
++        self.arrow.replace(now).is_none()
++    }
++
++    pub fn resume(&mut self) -> bool {
++        self.arrow.take().is_some()
++    }
++
++    pub fn shown(&mut self, now: Instant) -> bool {
++        self.arrow.is_some_and(|t| now.duration_since(t) >= SETTLE) && self.resume()
++    }
++
++    /// Compare to a fixed point, not the previous event, so slow movement works.
++    pub fn accept_motion(&mut self, point: (i32, i32), now: Instant) -> bool {
++        if let Some(t) = self.arrow {
++            if now.duration_since(t) < SETTLE {
++                self.anchor = Some(point);
++                return false;
++            }
++            if let Some((x, y)) = self.anchor {
++                if x.abs_diff(point.0).max(y.abs_diff(point.1)) < SLOP {
++                    return false;
++                }
++            }
++        }
++        self.anchor = Some(point);
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn repeat_restarts_delay_and_ignores_drift() {
++        let mut nav = Navigation::default();
++        let t = Instant::now();
++        assert!(nav.accept_motion((100, 100), t));
++        assert!(nav.arrow(t));
++        assert!(!nav.arrow(t + Duration::from_millis(250)));
++        assert!(!nav.shown(t + SETTLE));
++        assert!(!nav.accept_motion((160, 160), t + SETTLE));
++        let end = t + SETTLE * 2;
++        for x in 160..178 {
++            assert!(!nav.accept_motion((x, 160), end));
++        }
++        assert!(nav.accept_motion((178, 160), end));
++        assert!(nav.resume());
++        assert!(!nav.resume());
++        assert!(nav.accept_motion((179, 160), end));
++    }
++
++    #[test]
++    fn explicit_show_click_or_scroll_can_resume() {
++        let mut nav = Navigation::default();
++        let t = Instant::now();
++        assert!(!nav.shown(t));
++        assert!(nav.arrow(t));
++        assert!(nav.shown(t + SETTLE));
++        assert!(nav.arrow(t + SETTLE));
++        assert!(nav.resume());
++        assert!(nav.accept_motion((1, 1), t + SETTLE));
++    }
++
++    #[test]
++    fn first_mouse_after_keyboard_does_not_need_a_previous_position() {
++        let mut nav = Navigation::default();
++        let t = Instant::now();
++        assert!(nav.arrow(t));
++        assert!(nav.accept_motion((900, 0), t + SETTLE));
++        assert!(nav.resume());
++    }
++}
+diff --git a/crates/webos/src/sdl.rs b/crates/webos/src/sdl.rs
+index 86ffb1a..49910f1 100644
+--- a/crates/webos/src/sdl.rs
++++ b/crates/webos/src/sdl.rs
+@@ -134,6 +134,7 @@ unsafe extern "C" {
+     pub fn SDL_SetHint(name: *const c_char, value: *const c_char) -> c_int;
+     pub fn SDL_Init(flags: u32) -> c_int;
+     pub fn SDL_Quit();
++    pub fn SDL_ShowCursor(toggle: c_int) -> c_int;
+     pub fn SDL_GetVersion(version: *mut Version);
+     pub fn SDL_GetError() -> *const c_char;
+     pub fn SDL_GL_SetAttribute(attribute: c_int, value: c_int) -> c_int;
+@@ -162,6 +163,13 @@ unsafe extern "C" {
+     pub fn SDL_StopTextInput();
+ }
+
++/// Only change the app's SDL cursor, on the event thread.
++pub fn cursor(visible: bool) {
++    if unsafe { SDL_ShowCursor(i32::from(visible)) } < 0 {
++        ::log::warn!("cursor change failed: {}", error());
++    }
++}
++
+ pub fn error() -> String {
+     unsafe { CStr::from_ptr(SDL_GetError()) }
+         .to_string_lossy()

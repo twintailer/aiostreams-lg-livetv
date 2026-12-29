@@ -46,6 +46,11 @@ jobs:
           gh release download "$(cat libs/version.txt)" -R AIOStreams/libs -p libs-linux-softfp-armv7l.zip
           sha256sum -c --ignore-missing libs/SHA256SUMS
           unzip -q libs-linux-softfp-armv7l.zip -d libs/prebuilt/linux-arm
+      - name: Test Magic Remote navigation
+        working-directory: renderer
+        run: |
+          rustc +nightly-2026-12-28 --edition 2024 --test crates/webos/src/navigation.rs -o "$RUNNER_TEMP/navigation-test"
+          "$RUNNER_TEMP/navigation-test"
       - name: Build the renderer with a refreshable loopback playlist
         working-directory: renderer
         run: |

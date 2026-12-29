@@ -1,7 +1,7 @@
 Inoffizielles Update für AIOStreams auf LG-Fernsehern mit webOS.
 
-- Der Grafikthread beendet sich vor dem Abbau des Fensters. Damit entfällt der auf webOS 6 reproduzierte Absturz beim Schließen.
-- Der Player kann starten, während die App die aktuelle HLS-Liste abruft. Das hilft vor allem bei langsamen Antworten und beim Umschalten zwischen Sendern derselben Quelle.
-- Abgebrochene Starts verwerfen verspätete Antworten. Nicht unterstützte Listen verwenden weiterhin den bisherigen Wiedergabeweg.
+Mit den Pfeiltasten der Magic Remote wechselst du in AIOStreams direkt zur Tastennavigation. Der Zeiger verschwindet und die bisherige Mausauswahl wird aufgehoben. Kleine Bewegungen beim Drücken oder Halten einer Taste ändern die Auswahl nicht mehr.
+
+Um wieder mit dem Zeiger zu navigieren, bewege die Fernbedienung bewusst oder verwende das Mausrad. Die Änderung gilt nur innerhalb der App.
 
 Das Update verwendet die vorhandene App-ID und ist über den Homebrew Channel oder als IPK erhältlich.

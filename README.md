@@ -1,6 +1,12 @@
 # AIOStreams für LG-Fernseher mit schnellem Live-TV
 
-Inoffizielles Update der [AIOStreams-App 0.18.0](https://github.com/Viren070/AIOStreams/tree/webos-v0.18.0) für webOS. Version 0.18.4 behebt einen Absturz beim Schließen und bereitet die Wiedergabe von Live-Sendern früher vor.
+Inoffizielles Update der [AIOStreams-App 0.18.0](https://github.com/Viren070/AIOStreams/tree/webos-v0.18.0) für webOS. Version 0.18.5 korrigiert den Wechsel zwischen Mauszeiger und Pfeiltasten.
+
+## Neu in 0.18.5
+
+Mit den Pfeiltasten der Magic Remote wechselst du in AIOStreams direkt zur Tastennavigation. Der Zeiger verschwindet und die bisherige Mausauswahl wird aufgehoben. Kleine Bewegungen beim Drücken oder Halten einer Taste ändern die Auswahl nicht mehr.
+
+Um wieder mit dem Zeiger zu navigieren, bewege die Fernbedienung bewusst oder verwende das Mausrad. Die Änderung gilt nur innerhalb der App.
 
 ## Neu in 0.18.4
 
@@ -36,7 +42,9 @@ Seit Version 0.18.3 stellt die App dem Player auf dem Fernseher eine kürzere St
 
 ## Build und Tests
 
-Der [Release-Workflow](.github/workflows/release.yml) prüft das offizielle IPK per SHA-256 und baut [Renderer v0.9.1](https://github.com/AIOStreams/renderer/tree/591e0909ed8ba7d33015b063489ca8b2ef57d382) mit [renderer.patch](renderer.patch). Der Patch korrigiert das Beenden des Grafikthreads und erweitert den vorhandenen lokalen HTTP-Server um eine aktualisierbare Liste. Er lauscht nur auf 127.0.0.1 und erzeugt für jeden Start einen zufälligen Pfad.
+Der [Release-Workflow](.github/workflows/release.yml) prüft das offizielle IPK per SHA-256 und baut [Renderer v0.9.1](https://github.com/AIOStreams/renderer/tree/591e0909ed8ba7d33015b063489ca8b2ef57d382) mit [renderer.patch](renderer.patch). Der Patch steuert den Zeiger über SDL, korrigiert das Beenden des Grafikthreads und erweitert den vorhandenen lokalen HTTP-Server um eine aktualisierbare Liste. Er lauscht nur auf 127.0.0.1 und erzeugt für jeden Start einen zufälligen Pfad.
+
+Der Workflow testet den Wechsel zur Tastennavigation, das Halten von Pfeiltasten und die Rückkehr zur Maussteuerung mit den Rust-Tests in `crates/webos/src/navigation.rs`.
 
 [patch.py](patch.py) fügt [live.js](live.js) und den Rückfall auf die bisherige Wiedergabe in die originale `start.js` ein. [start.patch](start.patch) zeigt die gesamte Änderung zur Ansicht. Mit der erzeugten `app/start.js` führt `node --test test.cjs` die Tests ohne Fernseher oder echte Senderadressen aus. [build.mjs](build.mjs) packt die Dateien mit dem neuen Renderer und der Versionsnummer als IPK.
 
