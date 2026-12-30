@@ -4,18 +4,18 @@
       "id": "io.github.viren070.aiostreams",
       "title": "AIOStreams (schnelles Live-TV)",
       "iconUri": "https://raw.githubusercontent.com/Viren070/AIOStreams/main/packages/webos/app/largeIcon.png",
-      "shortDescription": "Die Pfeiltasten blenden den Zeiger der Magic Remote aus. Kleine Nachbewegungen ändern die Auswahl nicht mehr.",
+      "shortDescription": "Live-TV zeigt anamorphe HD-Sender wie SPORT1 im richtigen Bildformat ohne umlaufende schwarze Ränder.",
       "manifest": {
         "id": "io.github.viren070.aiostreams",
-        "version": "0.18.5",
+        "version": "0.18.6",
         "type": "native",
         "title": "AIOStreams (schnelles Live-TV)",
         "iconUri": "https://raw.githubusercontent.com/Viren070/AIOStreams/main/packages/webos/app/largeIcon.png",
         "sourceUrl": "https://github.com/twintailer/aiostreams-lg-livetv",
         "rootRequired": false,
-        "ipkUrl": "https://github.com/twintailer/aiostreams-lg-livetv/releases/download/v0.18.5/aiostreams-lg-livetv.ipk",
+        "ipkUrl": "https://github.com/twintailer/aiostreams-lg-livetv/releases/download/v0.18.6/aiostreams-lg-livetv.ipk",
         "ipkHash": {
-          "sha256": "a93b36a08b22699ab464a47771dabcf3544b7120b8ca8b1b89a09efa7ac18fad"
+          "sha256": "5c50a369b407b7869fa511eed464b06a12b45142a57db254e309a236a059fbbf"
         }
       }
     }
