@@ -41,7 +41,7 @@ function open(get = () => playlist()) {
   const send = window.aiostreamsApp.send;
   const flush = () => new Promise(resolve => setImmediate(resolve));
   return {
-    calls, requests, send, flush, timers,
+    calls, requests, send, flush, timers, subscribe: window.aiostreamsApp.subscribe,
     async start(opts = {}) {
       send({ type: 'player-load', live: true, url, ...opts });
       await flush();
@@ -211,4 +211,36 @@ test('slow first list overlaps decoder setup and refreshes the reserved address'
   assert.match(updated.body, /seg107\.ts/);
   app.send({ type: 'player-stop' });
   assert.equal(app.timers.size, 0);
+});
+
+test('anamorphic SPORT1 HD and channel changes use display dimensions', async () => {
+  const app = open();
+  await app.start();
+  const reports = [];
+  app.subscribe(m => { if (m.type === 'player-state') reports.push(m); });
+  app.event({ loadCompleted: true });
+  for (const [width, height, pixelAspectRatio, expected] of [
+    [1280, 1080, { width: 3, height: 2 }, 1920],
+    [1280, 1080, undefined, 1920],
+    [1440, 1080, undefined, 1920],
+    [1440, 1080, { width: 1, height: 1 }, 1440],
+    [720, 576, { width: 64, height: 45 }, 1024],
+    [1280, 720, undefined, 1280],
+    [1920, 1080, { width: 1, height: 0 }, 1920],
+  ]) {
+    app.event({ videoInfo: { width, height, pixelAspectRatio, frameRate: 25 } });
+    const video = app.calls.findLast(m => m.type === 'video-window').video;
+    assert.equal(video.width, expected);
+    assert.equal(video.height, height);
+    assert.equal(reports.at(-1).videoWidth, expected);
+    assert.equal(reports.at(-1).videoHeight, height);
+    await app.flush();
+  }
+});
+
+test('recorded videos retain the previous layout', async () => {
+  const app = open();
+  await app.start({ live: false });
+  app.event({ videoInfo: { width: 1280, height: 1080, pixelAspectRatio: { width: 3, height: 2 } } });
+  assert.equal(app.calls.findLast(m => m.type === 'video-window').video.width, 1280);
 });

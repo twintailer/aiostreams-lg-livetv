@@ -1,6 +1,12 @@
 # AIOStreams für LG-Fernseher mit schnellem Live-TV
 
-Inoffizielles Update der [AIOStreams-App 0.18.0](https://github.com/Viren070/AIOStreams/tree/webos-v0.18.0) für webOS. Version 0.18.5 korrigiert den Wechsel zwischen Mauszeiger und Pfeiltasten.
+Inoffizielles Update der [AIOStreams-App 0.18.0](https://github.com/Viren070/AIOStreams/tree/webos-v0.18.0) für webOS. Version 0.18.6 korrigiert die Bildgröße im Live-TV.
+
+## Neu in 0.18.6
+
+Live-TV berücksichtigt jetzt das Pixelverhältnis des Senders. Bei SPORT1 HD kann das Signal mit 1280 × 1080 Bildpunkten übertragen werden, die auf dem Fernseher ein 16:9-Bild ergeben. Die App richtet das Videofenster und die sichtbare Fläche gemeinsam aus, damit keine schwarzen Ränder rund um das Bild entstehen.
+
+Filme und Serien behalten ihre bisherige Darstellung. Schwarze Balken, die bereits im Sendebild enthalten sind, bleiben sichtbar.
 
 ## Neu in 0.18.5
 

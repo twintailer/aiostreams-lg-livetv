@@ -379,7 +379,7 @@
          state.positionAt = performance.now();
          return;
        }
-@@ -297,7 +610,11 @@
+@@ -297,15 +610,42 @@
          pickSubtitle();
          if (!reloading) emit({ type: 'player-event', name: 'loaded' });
          reloading = false;
@@ -392,10 +392,29 @@
          else if (paused) restarted();
          else restarting = true;
        } else if (event.sourceInfo) {
-@@ -306,6 +623,14 @@
-         const { width, height, frameRate } = event.videoInfo;
-         Object.assign(state, { width, height, frameRate });
-         void ask({ type: 'video-window', video: event.videoInfo });
+         listTracks(event.sourceInfo);
+       } else if (event.videoInfo) {
+-        const { width, height, frameRate } = event.videoInfo;
+-        Object.assign(state, { width, height, frameRate });
+-        void ask({ type: 'video-window', video: event.videoInfo });
++        const info = event.videoInfo;
++        const { width, height, frameRate } = info;
++        // The UI aperture and the native plane both fit their own rectangle.
++        // Give both the display width, otherwise anamorphic HD gets fitted twice.
++        let displayWidth = width;
++        if (source && source.live && width > 0 && height > 0) {
++          const par = info.pixelAspectRatio;
++          if (par && par.width > 0 && par.height > 0) {
++            const scaled = Math.round(width * par.width / par.height);
++            if (Number.isFinite(scaled) && scaled > 0 && scaled <= 16384) displayWidth = scaled;
++          } else if (height === 1080 && (width === 1280 || width === 1440)) {
++            // Some LG pipelines only expose the PAR to the system compositor.
++            displayWidth = 1920;
++          }
++        }
++        Object.assign(state, { width: displayWidth, height, frameRate });
++        const video = displayWidth === width ? info : { ...info, width: displayWidth };
++        void ask({ type: 'video-window', video });
 +      } else if (quick && event.bufferRange && !loaded) {
 +        if (!quick.buffers) quickLimit(QUICK_LOAD_MS, 'stuck loading');
 +        quick.buffers = true;
@@ -407,7 +426,7 @@
        } else if (event.bufferingStart) {
          anchor();
          state.buffering = true;
-@@ -315,9 +640,19 @@
+@@ -315,9 +655,19 @@
        } else if (event.playing) {
          anchor();
          state.buffering = false;
@@ -429,7 +448,7 @@
        } else if (event.endOfStream) {
          ended('eof', null);
        } else if (event.error) {
-@@ -325,6 +660,8 @@
+@@ -325,6 +675,8 @@
          if (!errorCode) return;
          if (errorCode === AUDIO_UNSUPPORTED) return log(`player: ${errorText}`);
          if (errorCode === TAKEN) return release();
@@ -438,7 +457,7 @@
          return ended('error', `${errorCode} ${errorText ?? ''}`.trim());
        } else {
          return;
-@@ -409,7 +746,8 @@
+@@ -409,7 +761,8 @@
      // The pipeline takes one seek at a time, and drops any made before it has loaded.
      function seek(positionMs) {
        if (taken) state.positionMs = positionMs;
@@ -448,7 +467,7 @@
        if (!loaded) {
          startMs = positionMs;
          return;
-@@ -432,6 +770,9 @@
+@@ -432,6 +785,9 @@
      }
  
      function release() {
@@ -458,7 +477,7 @@
        anchor();
        state.positionAt = 0;
        seeking = false;
-@@ -459,6 +800,9 @@
+@@ -459,6 +815,9 @@
        opening = false;
        taken = false;
        reloading = false;

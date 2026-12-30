@@ -233,4 +233,26 @@ r("""      if (!reply.mediaId)
 ""","""      if (!reply.mediaId && rolling) return fallback(rolling);
       if (!reply.mediaId)
 """)
+r("""        const { width, height, frameRate } = event.videoInfo;
+        Object.assign(state, { width, height, frameRate });
+        void ask({ type: 'video-window', video: event.videoInfo });
+""","""        const info = event.videoInfo;
+        const { width, height, frameRate } = info;
+        // The UI aperture and the native plane both fit their own rectangle.
+        // Give both the display width, otherwise anamorphic HD gets fitted twice.
+        let displayWidth = width;
+        if (source && source.live && width > 0 && height > 0) {
+          const par = info.pixelAspectRatio;
+          if (par && par.width > 0 && par.height > 0) {
+            const scaled = Math.round(width * par.width / par.height);
+            if (Number.isFinite(scaled) && scaled > 0 && scaled <= 16384) displayWidth = scaled;
+          } else if (height === 1080 && (width === 1280 || width === 1440)) {
+            // Some LG pipelines only expose the PAR to the system compositor.
+            displayWidth = 1920;
+          }
+        }
+        Object.assign(state, { width: displayWidth, height, frameRate });
+        const video = displayWidth === width ? info : { ...info, width: displayWidth };
+        void ask({ type: 'video-window', video });
+""")
 open(sys.argv[2],'w',encoding='utf8',newline='\n').write(s)
