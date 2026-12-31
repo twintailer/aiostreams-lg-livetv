@@ -244,3 +244,90 @@ test('recorded videos retain the previous layout', async () => {
   app.event({ videoInfo: { width: 1280, height: 1080, pixelAspectRatio: { width: 3, height: 2 } } });
   assert.equal(app.calls.findLast(m => m.type === 'video-window').video.width, 1280);
 });
+
+const sdUrl = 'http://127.0.0.1:18765/sd';
+const sd = { width: 720, height: 576, frameRate: 25 };
+const lastWidth = app => app.calls.findLast(m => m.type === 'video-window').video.width;
+
+test('SD live TV updates both viewport and native plane, including 4:3', async () => {
+  for (const pixels of [1047, 768]) {
+    let queries = 0;
+    const app = open(u => u === sdUrl ? String(queries++ ? pixels : 0) : playlist());
+    const states = [];
+    app.subscribe(m => { if (m.type === 'player-state') states.push(m); });
+    await app.start();
+    app.event({ loadCompleted: true });
+    app.event({ videoInfo: sd });
+    await app.fire(850);
+    assert.equal(lastWidth(app), 720);
+    await app.fire(650);
+    assert.equal(lastWidth(app), pixels);
+    assert.equal(states.at(-1).videoWidth, pixels);
+    assert.equal(states.at(-1).videoHeight, 576);
+  }
+});
+
+test('no SD request for films or an already scaled live signal', async () => {
+  for (const live of [false, true]) {
+    const app = open();
+    await app.start({ live });
+    app.event({ videoInfo: live ? { ...sd, pixelAspectRatio: { width: 16, height: 11 } } : sd });
+    assert.equal(lastWidth(app), live ? 1047 : 720);
+    assert.ok(![...app.timers.values()].some(t => t.ms === 850));
+  }
+});
+
+test('missing helper and malformed SD widths preserve the initial layout', async () => {
+  for (const value of [null, 'NaN', '720.5', '4000', '1']) {
+    const app = open(u => {
+      if (u !== sdUrl) return playlist();
+      if (value === null) throw new Error('offline');
+      return value;
+    });
+    await app.start();
+    app.event({ videoInfo: sd });
+    await app.fire(850);
+    assert.equal(lastWidth(app), 720);
+  }
+});
+
+test('stale SD responses cannot resize another channel or a new format', async () => {
+  for (const changeChannel of [false, true]) {
+    let finish;
+    const app = open(u => u === sdUrl ? new Promise(resolve => { finish = resolve; }) : playlist());
+    await app.start();
+    app.event({ videoInfo: sd });
+    const pending = app.fire(850);
+    if (changeChannel) await app.start({ url: 'https://example.org/next.m3u8' });
+    app.event({ videoInfo: { width: 1280, height: 1080 } });
+    finish('1047');
+    await pending;
+    assert.equal(lastWidth(app), 1920);
+    assert.ok(app.requests.find(req => req.u === sdUrl).options.signal.aborted);
+  }
+});
+
+test('stop cancels the SD timer and wait for a plane is bounded', async () => {
+  const app = open(u => u === sdUrl ? '0' : playlist());
+  await app.start();
+  app.event({ videoInfo: sd });
+  await app.fire(850);
+  for (let i = 0; i < 3; i++) await app.fire(650);
+  assert.ok(![...app.timers.values()].some(t => t.ms === 650));
+  app.event({ videoInfo: sd });
+  app.send({ type: 'player-stop' });
+  assert.equal(app.timers.size, 0);
+});
+
+test('helper reads the active AIOStreams plane only', () => {
+  const width = require('./sd-ratio.js');
+  const plane = { appId: 'io.github.viren070.aiostreams', connected: true, muted: false, sink: 'MAIN', ...sd };
+  const measure = (ratio, overrides = {}) => width({ returnValue: true, video: [
+    { ...plane, videoInfo: { pixelAspectRatio: ratio }, ...overrides },
+  ] });
+  const wide = { width: 16, height: 11 };
+  assert.equal(measure(wide), 1047);
+  assert.equal(measure({ width: 16, height: 15 }), 768);
+  for (const other of [{ appId: 'other' }, { muted: true }, { sink: 'SUB0' }, { width: 1920 },
+    { connected: false }, { videoInfo: null }]) assert.equal(measure(wide, other), 0);
+});

@@ -1,6 +1,12 @@
 # AIOStreams für LG-Fernseher mit schnellem Live-TV
 
-Inoffizielles Update der [AIOStreams-App 0.18.0](https://github.com/Viren070/AIOStreams/tree/webos-v0.18.0) für webOS. Version 0.18.6 korrigiert die Bildgröße im Live-TV.
+Inoffizielles Update der [AIOStreams-App 0.18.0](https://github.com/Viren070/AIOStreams/tree/webos-v0.18.0) für webOS. Die aktuell veröffentlichte Version steht in [apps.json](apps.json).
+
+## Neu in 0.18.7
+
+Bei Live-TV mit 720 × 576 Pixeln kann webOS das Pixelverhältnis nur an die Bildausgabe melden. Wenn die Playerdaten die Breite unverändert lassen, fragt die App den optionalen [lokalen Helfer](sd-ratio.js) nach der Anzeigebreite. Bei 16:11 ergeben sich gerundet 1047 × 576. Damit nutzt das Bild auf einem UHD-Fernseher die volle Breite, ohne seitlich etwas abzuschneiden. Ein 4:3-Signal mit 16:15 ergibt 768 × 576.
+
+Der Helfer läuft separat auf demselben TV und benötigt Zugriff auf `com.webos.service.videooutput/getStatus`. Das IPK installiert ihn nicht. Er antwortet nur auf `127.0.0.1:18765/sd` mit der Breite des aktiven AIOStreams-SD-Bildes oder 0. Die App sendet keine Senderadresse. Ohne Helfer gelten weiterhin die Playerdaten. Filme und Serien bleiben unverändert.
 
 ## Neu in 0.18.6
 
@@ -52,7 +58,7 @@ Der [Release-Workflow](.github/workflows/release.yml) prüft das offizielle IPK 
 
 Der Workflow testet den Wechsel zur Tastennavigation, das Halten von Pfeiltasten und die Rückkehr zur Maussteuerung mit den Rust-Tests in `crates/webos/src/navigation.rs`.
 
-[patch.py](patch.py) fügt [live.js](live.js) und den Rückfall auf die bisherige Wiedergabe in die originale `start.js` ein. [start.patch](start.patch) zeigt die gesamte Änderung zur Ansicht. Mit der erzeugten `app/start.js` führt `node --test test.cjs` die Tests ohne Fernseher oder echte Senderadressen aus. [build.mjs](build.mjs) packt die Dateien mit dem neuen Renderer und der Versionsnummer als IPK.
+[patch.py](patch.py) fügt [live.js](live.js), die optionale [SD-Korrektur](sd.js) und den Rückfall auf die bisherige Wiedergabe in die originale `start.js` ein. [start.patch](start.patch) zeigt die gesamte Änderung zur Ansicht. Mit der erzeugten `app/start.js` führt `node --test test.cjs` die Tests ohne Fernseher oder echte Senderadressen aus. [build.mjs](build.mjs) packt die Dateien mit dem neuen Renderer und der Versionsnummer als IPK.
 
 ## Lizenz
 

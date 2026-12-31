@@ -32,6 +32,7 @@ r("""    let reloading = false;
     let quickTimer = 0;
     let quickFails = 0;
     let openedAt = 0;
+    let cancelSD = () => {};
 
     const send""")
 r("""    async function load(message) {
@@ -233,10 +234,13 @@ r("""      if (!reply.mediaId)
 ""","""      if (!reply.mediaId && rolling) return fallback(rolling);
       if (!reply.mediaId)
 """)
+r("    function close() {", "    function close() {\n      cancelSD();")
+r("    function release() {", "    function release() {\n      cancelSD();")
 r("""        const { width, height, frameRate } = event.videoInfo;
         Object.assign(state, { width, height, frameRate });
         void ask({ type: 'video-window', video: event.videoInfo });
-""","""        const info = event.videoInfo;
+""","""        cancelSD();
+        const info = event.videoInfo;
         const { width, height, frameRate } = info;
         // The UI aperture and the native plane both fit their own rectangle.
         // Give both the display width, otherwise anamorphic HD gets fitted twice.
@@ -254,5 +258,5 @@ r("""        const { width, height, frameRate } = event.videoInfo;
         Object.assign(state, { width: displayWidth, height, frameRate });
         const video = displayWidth === width ? info : { ...info, width: displayWidth };
         void ask({ type: 'video-window', video });
-""")
+""" + Path(__file__).with_name("sd.js").read_text(encoding="utf8"))
 open(sys.argv[2],'w',encoding='utf8',newline='\n').write(s)

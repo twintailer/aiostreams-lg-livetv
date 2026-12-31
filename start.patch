@@ -23,7 +23,7 @@
    // The TV gave the pipeline to another app.
    const TAKEN = 600;
  
-@@ -173,6 +189,11 @@
+@@ -173,6 +189,12 @@
      // Unloaded where it was, to load again on Play.
      let taken = false;
      let reloading = false;
@@ -32,10 +32,11 @@
 +    let quickTimer = 0;
 +    let quickFails = 0;
 +    let openedAt = 0;
++    let cancelSD = () => {};
  
      const send = (method, payload = {}) =>
        media && call(`${MEDIA}/${method}`, { mediaId: media.id, ...payload });
-@@ -214,6 +235,9 @@
+@@ -214,6 +236,9 @@
  
      function ended(reason, error) {
        opening = false;
@@ -45,7 +46,7 @@
        if (error) log(`player: ${error}`);
        emit({ type: 'player-ended', reason, error });
      }
-@@ -239,9 +263,274 @@
+@@ -239,9 +264,274 @@
        return Object.values(header).some(Boolean) ? header : null;
      }
  
@@ -320,7 +321,7 @@
        const load = ++loads;
        startMs = message.startMs ?? 0;
        state = { buffering: true };
-@@ -250,7 +539,15 @@
+@@ -250,7 +540,15 @@
        const { url } = message.url.startsWith('data:')
          ? await ask({ type: 'loopback', url: message.url })
          : message;
@@ -337,7 +338,7 @@
        if (load !== loads) return;
        if (!video.id) return ended('error', 'the TV has no window for video');
        const option = { appId: app.id, windowId: video.id };
-@@ -258,8 +555,21 @@
+@@ -258,8 +556,21 @@
        else option.useSeekableRanges = true;
        const header = httpHeader(message.headers);
        if (header) option.transmission = { httpHeader: header };
@@ -360,7 +361,7 @@
          type: 'media',
          payload: { option },
        });
-@@ -268,6 +578,7 @@
+@@ -268,6 +579,7 @@
            void call(`${MEDIA}/unload`, { mediaId: reply.mediaId });
          return;
        }
@@ -368,7 +369,7 @@
        if (!reply.mediaId)
          return ended('error', reply.errorText ?? 'the pipeline refused it');
        const unsubscribe = subscribe(
-@@ -285,7 +596,9 @@
+@@ -285,7 +597,9 @@
      function onEvent(event) {
        if (event.currentTime !== undefined) {
          const time = event.currentTime;
@@ -379,7 +380,7 @@
          state.positionAt = performance.now();
          return;
        }
-@@ -297,15 +610,42 @@
+@@ -297,15 +611,84 @@
          pickSubtitle();
          if (!reloading) emit({ type: 'player-event', name: 'loaded' });
          reloading = false;
@@ -397,6 +398,7 @@
 -        const { width, height, frameRate } = event.videoInfo;
 -        Object.assign(state, { width, height, frameRate });
 -        void ask({ type: 'video-window', video: event.videoInfo });
++        cancelSD();
 +        const info = event.videoInfo;
 +        const { width, height, frameRate } = info;
 +        // The UI aperture and the native plane both fit their own rectangle.
@@ -415,6 +417,47 @@
 +        Object.assign(state, { width: displayWidth, height, frameRate });
 +        const video = displayWidth === width ? info : { ...info, width: displayWidth };
 +        void ask({ type: 'video-window', video });
++        // Some webOS 6 players only report the SD pixel ratio to the compositor.
++        // Keep the normal layout until the optional local helper has a valid width.
++        if (source?.live && width === 720 && height === 576 && displayWidth === width) {
++          const session = media, generation = loads;
++          let cancelled = false, timer, request;
++          cancelSD = () => {
++            cancelled = true;
++            clearTimeout(timer);
++            request?.abort();
++            cancelSD = () => {};
++          };
++          const valid = () => !cancelled && media === session && loads === generation && source?.live;
++          async function fitSD(attempt) {
++            if (!valid()) return;
++            request = new AbortController();
++            const timeout = setTimeout(() => request.abort(), 2200);
++            let pixels = 0;
++            try {
++              const response = await fetch('http://127.0.0.1:18765/sd', {
++                signal: request.signal, credentials: 'omit', redirect: 'error', cache: 'no-store',
++              });
++              if (!response.ok) return;
++              pixels = Number(await response.text());
++            } catch (_) {
++              return;
++            } finally {
++              clearTimeout(timeout);
++            }
++            if (!valid()) return;
++            // A zero means the helper is present but the plane isn't ready yet.
++            if (pixels === 0 && attempt < 3) {
++              timer = setTimeout(() => fitSD(attempt + 1), 650);
++              return;
++            }
++            if (!Number.isInteger(pixels) || pixels < 576 || pixels > 1440 || pixels === state.width) return;
++            state.width = pixels;
++            void ask({ type: 'video-window', video: { ...info, width: pixels } });
++            report();
++          }
++          timer = setTimeout(() => fitSD(0), 850);
++        }
 +      } else if (quick && event.bufferRange && !loaded) {
 +        if (!quick.buffers) quickLimit(QUICK_LOAD_MS, 'stuck loading');
 +        quick.buffers = true;
@@ -426,7 +469,7 @@
        } else if (event.bufferingStart) {
          anchor();
          state.buffering = true;
-@@ -315,9 +655,19 @@
+@@ -315,9 +698,19 @@
        } else if (event.playing) {
          anchor();
          state.buffering = false;
@@ -448,7 +491,7 @@
        } else if (event.endOfStream) {
          ended('eof', null);
        } else if (event.error) {
-@@ -325,6 +675,8 @@
+@@ -325,6 +718,8 @@
          if (!errorCode) return;
          if (errorCode === AUDIO_UNSUPPORTED) return log(`player: ${errorText}`);
          if (errorCode === TAKEN) return release();
@@ -457,7 +500,7 @@
          return ended('error', `${errorCode} ${errorText ?? ''}`.trim());
        } else {
          return;
-@@ -409,7 +761,8 @@
+@@ -409,7 +804,8 @@
      // The pipeline takes one seek at a time, and drops any made before it has loaded.
      function seek(positionMs) {
        if (taken) state.positionMs = positionMs;
@@ -467,17 +510,23 @@
        if (!loaded) {
          startMs = positionMs;
          return;
-@@ -432,6 +785,9 @@
+@@ -432,6 +828,10 @@
      }
  
      function release() {
++      cancelSD();
 +      stopRolling();
 +      quick = null;
 +      clearTimeout(quickTimer);
        anchor();
        state.positionAt = 0;
        seeking = false;
-@@ -459,6 +815,9 @@
+@@ -455,10 +855,14 @@
+     }
+ 
+     function close() {
++      cancelSD();
+       loads++;
        opening = false;
        taken = false;
        reloading = false;
